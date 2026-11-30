@@ -7,7 +7,8 @@
 #   不改写配置、prompts、密钥或全局 Python 设置。归属修复保留每项原 mode。
 #
 # 目录布局：
-#   APP_DIR/hermes-src   打包的核心源码，每次升级由 fnOS 整体替换
+#   APP_DIR/hermes-kernel  完整包才有：核心源码归档 hermes-src.tar.gz 和 archive.json，
+#                          首次安装或换内核时解到 DATA_DIR/packaged-kernels/<提交>/src
 #   DATA_DIR/venv        真实目录，Python 3.14，核心以 editable 方式安装
 #   DATA_DIR/python      uv 托管的 CPython 3.14（在线安装版：从镜像下载）
 #   DATA_DIR/*           用户数据（config.yaml、.env、sessions、memories 等），
@@ -39,329 +40,9 @@ _hermes_arch_guard || exit 1
 
 # 本 helper 的 Python 部分在显式的隔离健康探测之前只使用标准库。
 _hermes_runtime_python() {
-    "${RUNTIME_PYTHON}" -I -S - "$@" <<'PY'
-import datetime
-import hashlib
-import json
-import os
-from pathlib import Path, PurePosixPath
-import platform
-import re
-import stat
-import subprocess
-import sys
-import tempfile
-import tomllib
-
-RECEIPT = '.fnos-runtime.json'
-# 上游 version_info 只读这个 stamp（不读 git），缺少它时各界面都显示 "vunknown"，
-# `hermes update` 也无法识别源码树由安装包托管。
-STAMP = 'install-stamp.json'
-OWNER = 'fnos-hermes-prepare-runtime-v1'
-INSTALL_OWNER = 'fnos-hermes-install-runtime-v1'
-MODULES = ('hermes_cli.main', 'hermes_cli.gateway_client', 'gateway.webapp_listener',
-           'hermes_cli.dashboard_auth', 'tools.registry', 'tools.file_tools', 'tools.terminal_tool')
-MAX_FILES = 100000
-
-
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def no_links(path):
-    for part in (path, *path.parents):
-        if part.is_symlink():
-            raise RuntimeError(f'Unexpected symlink: {part}')
-
-
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f'Duplicate JSON key: {key}')
-        result[key] = value
-    return result
-
-
-def read_json(path):
-    no_links(path)
-    if not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
-        raise RuntimeError(f'Invalid receipt: {path}')
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
-
-
-def version(tag):
-    # 只接受官方语义化版本 tag。打包后缀或 PEP440 猜测值都不算 tag。
-    match = re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-                         r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?', tag or '')
-    if not match:
-        raise RuntimeError(f'Unknown official semantic version: {tag!r}')
-    return match
-
-
-def safe_name(name):
-    if (not isinstance(name, str) or not name or len(name) > 1024
-            or any(p in ('', '.', '..') for p in name.split('/'))
-            or '\\' in name or ':' in name or any(ord(c) < 32 or ord(c) == 127 for c in name)
-            or any(p.endswith((' ', '.')) for p in name.split('/'))):
-        raise RuntimeError(f'Unsafe archive/manifest path: {name!r}')
-    return PurePosixPath(name)
-
-
-def generated_file(name):
-    path = PurePosixPath(name)
-    return (name == STAMP or ('__pycache__' in path.parts and path.suffix == '.pyc')
-            or (path.parts[0] == 'hermes_agent.egg-info' and len(path.parts) == 2
-                and path.name in {'PKG-INFO', 'SOURCES.txt', 'dependency_links.txt',
-                                  'entry_points.txt', 'requires.txt', 'top_level.txt'}))
-
-
-def inventory(source):
-    result = {}
-    for parent, dirs, names in os.walk(source, followlinks=False):
-        for name in dirs + names:
-            path = Path(parent) / name
-            no_links(path)
-            if not (path.is_dir() or stat.S_ISREG(path.stat().st_mode)):
-                raise RuntimeError(f'Special source file: {path}')
-        for name in names:
-            path = Path(parent) / name
-            result[path.relative_to(source).as_posix()] = digest(path)
-    return result
-
-
-def verify(source, commit=None, tag=None):
-    no_links(source)
-    saved = read_json(source / RECEIPT)
-    version(saved['tag'])
-    if (type(saved['schema']) is not int or saved['schema'] != 1 or saved['owner'] != OWNER
-            or not re.fullmatch('[0-9a-f]{40}', saved['commit'])
-            or (commit is not None and saved['commit'] != commit)
-            or (tag is not None and saved['tag'] != tag)):
-        raise RuntimeError('Packaged source receipt identity mismatch')
-    if saved['source'] != {'repository': 'https://github.com/NousResearch/hermes-agent',
-                           'collection': 'git archive', 'signature_verified': False}:
-        raise RuntimeError('Unrecognized official source provenance')
-    files = saved['files']
-    if not isinstance(files, dict) or not files or len(files) > MAX_FILES:
-        raise RuntimeError('Invalid source inventory')
-    required = {'pyproject.toml', 'uv.lock', '.python-version', 'LICENSE'}
-    if not required.issubset(files) or RECEIPT in files:
-        raise RuntimeError('Incomplete source inventory')
-    folded = set()
-    for name, expected in files.items():
-        path = safe_name(name)
-        if name.casefold() in folded or not re.fullmatch('[0-9a-f]{64}', expected):
-            raise RuntimeError('Invalid source inventory hash or case collision')
-        folded.add(name.casefold())
-        file = source / path
-        no_links(file)
-        if not file.is_file() or not stat.S_ISREG(file.stat().st_mode) or digest(file) != expected:
-            raise RuntimeError(f'Packaged file missing or changed: {name}')
-    # 构建可能新增 egg-info 和字节码，但包内源码里绝不能出现会被健康探测读到的本地配置。
-    for name in ('.env', 'config.yaml', 'config.yml'):
-        if (source / name).exists():
-            raise RuntimeError(f'Unexpected local configuration in packaged source: {name}')
-    runtime = saved['runtime']
-    project = tomllib.loads((source / 'pyproject.toml').read_text(encoding='utf-8'))
-    lock = tomllib.loads((source / 'uv.lock').read_text(encoding='utf-8'))
-    python = (source / '.python-version').read_text(encoding='utf-8').strip()
-    if python != '3.14' or runtime['python'] != python or sys.version_info[:2] != (3, 14):
-        raise RuntimeError('Pinned runtime requires Python 3.14, not the updater bridge interpreter')
-    if (project['project']['requires-python'] != runtime['requires_python']
-            or project['project']['requires-python'] != '>=3.11,<3.15'
-            or project['tool']['uv']['environments'] != ["python_version >= '3.14'"]
-            or lock.get('supported-markers') != ["python_full_version >= '3.14'"]
-            or not any(p.get('name') == 'hermes-agent' and p.get('source') == {'editable': '.'}
-                       for p in lock.get('package', []))):
-        raise RuntimeError('Source/lock Python or local-core requirements mismatch')
-    if digest(source / 'uv.lock') != runtime['lock_sha256'] or digest(source / 'pyproject.toml') != runtime['pyproject_sha256']:
-        raise RuntimeError('Runtime metadata hash mismatch')
-    for key, product, relative in (('renderer', 'webapp', 'apps/desktop/dist-webapp'),
-                                   ('dashboard', 'web', 'hermes_cli/web_dist')):
-        dist = source / relative
-        no_links(dist)
-        surface = saved[key]
-        receipt = dist / 'hermes-build.json'
-        no_links(receipt)
-        official = json.loads(receipt.read_text(encoding='utf-8'))
-        check = surface['verification']
-        if (check['productCurrent'] is not True or check['outputIntact'] is not True
-                or not check['sourceHash'] or check['sourceHash'] != official['inputs']['sourceHash']
-                or check['receiptSourceHash'] != check['sourceHash']
-                or type(official['schema']) is not int or official['schema'] != 1 or official['product'] != product
-                or digest(receipt) != surface['official_receipt_sha256']
-                or not (dist / 'index.html').is_file() or (dist / '.hermes-stale').exists()):
-            raise RuntimeError(f'Packaged official {key} receipt mismatch')
-        actual = {}
-        for parent, dirs, names in os.walk(dist, followlinks=False):
-            for name in dirs + names:
-                no_links(Path(parent) / name)
-            for name in names:
-                path = Path(parent) / name
-                actual[path.relative_to(dist).as_posix()] = digest(path)
-        prefix = relative + '/'
-        source_files = {name[len(prefix):]: value for name, value in files.items() if name.startswith(prefix)}
-        if actual != surface['files'] or actual != source_files:
-            raise RuntimeError(f'{key.title()} SHA256 inventory mismatch')
-    actual = inventory(source)
-    actual.pop(RECEIPT)
-    unexpected = set(actual) - set(files)
-    if any(not generated_file(name) for name in unexpected):
-        raise RuntimeError('Source SHA256 inventory mismatch (unexpected files)')
-    return saved
-
-
-def identity(source, commit, tag):
-    return {'schema': 1, 'owner': INSTALL_OWNER,
-            'commit': commit, 'tag': tag, 'source': str(source),
-            'package_receipt_sha256': digest(source / RECEIPT),
-            'lock_sha256': digest(source / 'uv.lock'), 'python': platform.python_version(),
-            'platform': sys.platform, 'machine': platform.machine(), 'extras': ['all'],
-            'modules': list(MODULES)}
-
-
-def runtime_layout(venv):
-    """Only interpreter links (and an internal lib64 alias) belong in a standard venv."""
-    no_links(venv)
-    for name in ('bin', 'lib'):
-        path = venv / name
-        no_links(path)
-        if not path.is_dir():
-            raise RuntimeError(f'Runtime directory missing: {path}')
-    for name in ('pyvenv.cfg',):
-        no_links(venv / name)
-        if not (venv / name).is_file():
-            raise RuntimeError(f'Runtime file missing: {name}')
-    for parent, dirs, files in os.walk(venv, followlinks=False):
-        for name in dirs + files:
-            path = Path(parent) / name
-            relative = path.relative_to(venv).as_posix()
-            if path.is_symlink():
-                if (relative in ('bin/python', 'bin/python3', 'bin/python3.14')
-                        and path.is_file()):
-                    continue
-                if relative == 'lib64' and path.resolve() == venv / 'lib':
-                    continue
-                if relative == 'bin/uv':
-                    target = venv.parent / 'bin/uv'
-                    no_links(target)
-                    if path.resolve() == target and target.is_file() and os.access(target, os.X_OK):
-                        continue
-            no_links(path)
-            if not (path.is_dir() or stat.S_ISREG(path.stat().st_mode)):
-                raise RuntimeError(f'Special runtime file: {path}')
-
-
-def healthy(source, venv, sandbox, tag):
-    runtime_layout(venv)
-    python = venv / 'bin/python3'
-    cli = venv / 'bin/hermes'
-    if not python.is_file() or not cli.is_file():
-        raise RuntimeError('Runtime Python or Hermes CLI missing')
-    # 白名单环境变量加空 home，防止读取配置/密钥、惰性下载、从用户路径发现插件以及写入真实 HOME。
-    env = {'PATH': str(venv / 'bin') + os.pathsep + os.defpath,
-           'HOME': str(sandbox), 'HERMES_HOME': str(sandbox),
-           'XDG_CONFIG_HOME': str(sandbox / 'config'), 'XDG_DATA_HOME': str(sandbox / 'data'),
-           'XDG_CACHE_HOME': str(sandbox / 'cache'), 'HERMES_INSTALL_ROOT': str(source),
-           'HERMES_WEBAPP_DIST': str(source / 'apps/desktop/dist-webapp'),
-           'HERMES_WEB_DIST': str(source / 'hermes_cli/web_dist'),
-           'HERMES_DISABLE_LAZY_INSTALLS': '1', 'HERMES_IGNORE_USER_CONFIG': '1',
-           'HERMES_SAFE_MODE': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'UV_OFFLINE': '1',
-           'NO_COLOR': '1', 'TERM': 'dumb'}
-    code = '''
-import importlib, json, sys
-from pathlib import Path
-source, venv = map(Path, sys.argv[1:3])
-assert sys.version_info[:2] == (3, 14), 'wrong runtime Python'
-assert Path(sys.prefix).resolve() == venv.resolve(), 'wrong venv'
-for name in json.loads(sys.argv[3]):
-    module = importlib.import_module(name)
-    assert Path(module.__file__).resolve().is_relative_to(source.resolve()), (name, module.__file__)
-'''
-    subprocess.run([str(python), '-I', '-B', '-c', code, str(source), str(venv), json.dumps(MODULES)],
-                   cwd=sandbox, env=env, check=True, timeout=180)
-    output = subprocess.run([str(cli), '--version'], cwd=sandbox, env=env, check=True, timeout=60,
-                            capture_output=True, text=True).stdout.strip()
-    print(f'hermes --version: {output}')
-    # 只有首行带版本号，后续行对安装包托管的源码树会正常显示 "Install method: unknown"。
-    headline = output.splitlines()[0] if output else ''
-    if 'vunknown' in headline or tag not in headline:
-        raise RuntimeError(f'Installed CLI does not report the packaged version {tag}: {headline!r}')
-
-
-def atomic_json(path, value):
-    fd, name = tempfile.mkstemp(prefix='.receipt-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(value, out, sort_keys=True, indent=2)
-            out.write('\n')
-            out.flush()
-            os.fsync(out.fileno())
-        os.chmod(name, 0o644)
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
-
-
-def stamp(source, commit, tag):
-    """写入 install-stamp.json，字段按上游 version_info 读取的格式填充。"""
-    base = tag[1:]
-    atomic_json(source / STAMP, {
-        'schemaVersion': 2, 'commit': commit, 'commitDate': None, 'branch': None,
-        'builtAt': datetime.datetime.now(datetime.UTC).isoformat(), 'dirty': False,
-        'source': 'build', 'distribution': None, 'updateMechanism': 'external',
-        'baseVersion': base, 'displayVersion': base, 'distance': 0,
-        'payload': 'bootstrap', 'tag': None})
-
-
-def reusable(source, venv, commit, tag, sandbox):
-    """Receipt identity, link-free write paths and isolated health must all match."""
-    try:
-        runtime_layout(venv)
-        saved = read_json(venv / RECEIPT)
-        if saved != identity(source, commit, tag):
-            return False
-        healthy(source, venv, sandbox, tag)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        return False
-    return True
-
-
-def record(source, venv, sandbox, commit, tag, reverify):
-    no_links(venv)
-    for name in ('bin/python3', 'bin/hermes', 'pyvenv.cfg'):
-        if not (venv / name).is_file():
-            raise RuntimeError(f'Installed runtime missing {name}')
-    healthy(source, venv, sandbox, tag)
-    # 依赖同步后再次校验，证明它没有改动任何官方源码或前端产物。
-    if reverify:
-        verify(source, commit, tag)
-    atomic_json(venv / RECEIPT, identity(source, commit, tag))
-
-
-mode, *args = sys.argv[1:]
-try:
-    if mode == 'verify':
-        verify(Path(args[0]), args[1], args[2])
-    elif mode == 'stamp':
-        stamp(Path(args[0]), args[1], args[2])
-    elif mode == 'reusable':
-        sys.exit(0 if reusable(Path(args[0]), Path(args[1]), args[2], args[3], Path(args[4])) else 3)
-    elif mode == 'layout':
-        runtime_layout(Path(args[0]))
-    elif mode == 'record':
-        source, venv, sandbox = map(Path, args[:3])
-        record(source, venv, sandbox, args[3], args[4], args[5] == 'reverify')
-    else:
-        raise RuntimeError(f'Unknown helper mode: {mode}')
-except Exception as error:
-    print(f'install-runtime [{mode}]: {error}', file=sys.stderr)
-    sys.exit(1)
-PY
+    "${RUNTIME_PYTHON}" -I -B -S "$APP_DIR/config/bootstrap/package-kernel.py" "$@"
 }
+
 
 _runtime_no_links() {
     local path="$1"
@@ -384,7 +65,7 @@ install_runtime() (
     : "${APP_DIR:?}" "${DATA_DIR:?}" "${VENV_DIR:?}" "${UV:?}" "${LOG_FILE:?}"
     : "${TRIM_PKGHOME:?}" "${HERMES_VERSION:?}" "${HERMES_COMMIT:?}"
     local RUNTIME_PYTHON="" RUNTIME_WORK="" RUNTIME_LOCK="" PREVIOUS_VENV="" NEW_VENV_ATTEMPT=0 DONE=0
-    local SOURCE VENV_PY PYTHON_REQUEST=3.14 candidate physical_home
+    local SOURCE PAYLOAD VENV_PY PYTHON_REQUEST=3.14 candidate physical_home
     # uv 0.13.5 为 3.14 解析出的精确版本（python-build-standalone 20261021），仅用于日志。
     local PYTHON_BUILD=3.14.9
     if [[ "$DATA_DIR" != "$TRIM_PKGHOME/data" || "$VENV_DIR" != "$DATA_DIR/venv" ]]; then
@@ -399,9 +80,14 @@ install_runtime() (
     DATA_DIR="$physical_home/data"
     VENV_DIR="$DATA_DIR/venv"
     VENV_PY="$VENV_DIR/bin/python3"
-    SOURCE="$APP_DIR/hermes-src"
-    if [[ ! -d "$SOURCE" || -L "$SOURCE" ]]; then
-        log_msg "[core] ERROR: packaged source missing or not a plain directory: $SOURCE"; exit 1
+    if [[ -e "$DATA_DIR/.hermes-src/active.json" || -L "$DATA_DIR/.hermes-src/active.json" ]]; then
+        reuse_runtime || exit 1
+        exit 0
+    fi
+    PAYLOAD="$APP_DIR/hermes-kernel"
+    if [[ ! -d "$PAYLOAD" || -L "$PAYLOAD" || ! -f "$PAYLOAD/hermes-src.tar.gz" || -L "$PAYLOAD/hermes-src.tar.gz" ||
+          ! -f "$PAYLOAD/archive.json" || -L "$PAYLOAD/archive.json" ]]; then
+        log_msg "[core] ERROR: packaged source missing or not a plain archive: $PAYLOAD"; exit 1
     fi
     [[ ! -L "$DATA_DIR" && ( ! -e "$DATA_DIR" || -d "$DATA_DIR" ) ]] || {
         log_msg '[core] ERROR: unknown data path'; exit 1;
@@ -439,7 +125,9 @@ install_runtime() (
             fi
         fi
         [[ -z "$RUNTIME_WORK" ]] || rm -rf -- "$RUNTIME_WORK"
-        rmdir -- "$RUNTIME_LOCK" || true
+        if [[ "$DONE" != 1 || "${FNOS_RUNTIME_CALLBACK_TRANSACTION:-0}" != 1 ]]; then
+            rmdir -- "$RUNTIME_LOCK" || true
+        fi
         exit "$status"
     }
     trap _runtime_cleanup EXIT
@@ -475,7 +163,7 @@ install_runtime() (
     if _venv_python_ok "$VENV_DIR"; then
         candidate=$(readlink -e -- "$VENV_PY") || candidate=""
         case "$candidate" in
-            "$VENV_DIR"/*|'') ;;
+            "$VENV_DIR"/*|"$APP_DIR"/*|'') ;;
             *) RUNTIME_PYTHON="$candidate" ;;
         esac
     fi
@@ -507,19 +195,33 @@ install_runtime() (
             log_msg '[python] Reusing uv-managed private Python 3.14 already present'
         fi
     fi
+    RUNTIME_PYTHON=$(readlink -e -- "$RUNTIME_PYTHON") || exit 1
+    case "$RUNTIME_PYTHON" in
+        "$APP_DIR"/*|"$VENV_DIR"/*) log_msg '[python] ERROR: base interpreter would not survive APP/venv replacement'; exit 1 ;;
+    esac
+    _runtime_no_links "$RUNTIME_PYTHON" && [[ -f "$RUNTIME_PYTHON" && -x "$RUNTIME_PYTHON" ]] || exit 1
     log_msg "[python] Interpreter: $RUNTIME_PYTHON"
-    log_msg '[core] Verifying packaged source integrity and official version'
-    if ! _hermes_runtime_python verify "$SOURCE" "$HERMES_COMMIT" "$HERMES_VERSION"; then
-        log_msg '[core] ERROR: packaged source failed verification; venv untouched'; exit 1
+    # 已落盘的同一份源码只校验一遍；没有时才解开包内归档并校验。
+    log_msg '[core] Unpacking and verifying packaged source'
+    if ! SOURCE=$(_hermes_runtime_python stage "$PAYLOAD" "$DATA_DIR" "$HERMES_COMMIT" "$HERMES_VERSION"); then
+        log_msg '[core] ERROR: packaged source failed verification or staging; venv untouched'; exit 1
     fi
-    if ! _hermes_runtime_python stamp "$SOURCE" "$HERMES_COMMIT" "$HERMES_VERSION"; then
-        log_msg '[core] ERROR: could not write install-stamp.json; venv untouched'; exit 1
+    if [[ ! -e "$SOURCE/install-stamp.json" && ! -L "$SOURCE/install-stamp.json" ]]; then
+        _hermes_runtime_python stamp "$SOURCE" "$HERMES_COMMIT" "$HERMES_VERSION" || exit 1
     fi
     # 只有安装记录（回执）完全匹配、路径没有链接到外部、且隔离健康检查通过的旧环境，才能只读复用。
     local deps_installed=0
     if [[ -d "$VENV_DIR" && ! -L "$VENV_DIR" ]] &&
         _hermes_runtime_python reusable "$SOURCE" "$VENV_DIR" "$HERMES_COMMIT" "$HERMES_VERSION" "$RUNTIME_WORK/home"; then
         log_msg '[dependencies] Existing venv receipt and isolated health match; skipping dependency sync'
+        if [[ "${FNOS_DEFER_PACKAGE_SELECTION:-0}" != 1 ]]; then
+            _hermes_runtime_python publish "$DATA_DIR" "$SOURCE" || exit 1
+        fi
+        if [[ "${FNOS_RUNTIME_CALLBACK_TRANSACTION:-0}" == 1 ]]; then
+            printf '%s
+%s
+' "$NEW_VENV_ATTEMPT" "$PREVIOUS_VENV" > "$RUNTIME_LOCK/transaction" || exit 1
+        fi
         DONE=1
         log_msg "Runtime ready: $VENV_DIR (reused) running $SOURCE"
         exit 0
@@ -576,6 +278,14 @@ install_runtime() (
     log_msg '[health] Checking isolated CLI/module health'
     if ! _hermes_runtime_python record "$SOURCE" "$VENV_DIR" "$RUNTIME_WORK/home" "$HERMES_COMMIT" "$HERMES_VERSION" reverify; then
         log_msg '[health] ERROR: runtime failed health/integrity check'; exit 1
+    fi
+    if [[ "${FNOS_DEFER_PACKAGE_SELECTION:-0}" != 1 ]]; then
+        _hermes_runtime_python publish "$DATA_DIR" "$SOURCE" || exit 1
+    fi
+    if [[ "${FNOS_RUNTIME_CALLBACK_TRANSACTION:-0}" == 1 ]]; then
+        printf '%s
+%s
+' "$NEW_VENV_ATTEMPT" "$PREVIOUS_VENV" > "$RUNTIME_LOCK/transaction" || exit 1
     fi
     DONE=1
     log_msg "Runtime ready: $VENV_DIR (in place) running $SOURCE"
@@ -789,3 +499,49 @@ ensure_node() (
     log_msg "[node] Required runtime ready: $NODE_SRC; previous runtime retained at ${BACKUP:-none}"
 )
 
+
+# Reuse probes run only the newly deployed private validator, never old hooks or repair commands.
+reuse_runtime() (
+    local physical_home
+    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
+    env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" reuse "$physical_home/data" "$APP_DIR" || exit 1
+    log_msg '[core] Read-only persistent kernel acceptance passed; no uv/pip/git update'
+)
+
+publish_package_selection() (
+    [[ "$FNOS_PACKAGE_MODE" == full && "${FNOS_KEEP_KERNEL:-0}" != 1 ]] || exit 0
+    local physical_home
+    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
+    env -i PATH=/usr/bin:/bin "$VENV_DIR/bin/python3" -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" publish "$physical_home/data"         "$physical_home/data/packaged-kernels/$HERMES_COMMIT/src"
+)
+
+# Transfer rollback ownership to the callback until prompts/permissions/final selection succeed.
+finish_deferred_runtime() (
+    [[ "${FNOS_RUNTIME_TRANSACTION_OWNED:-0}" == 1 ]] || exit 0
+    local rc="$1" physical_home lock attempt previous failed
+    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
+    DATA_DIR="$physical_home/data"
+    VENV_DIR="$DATA_DIR/venv"
+    lock="$DATA_DIR/.hermes-runtime-install.lock"
+    _runtime_no_links "$lock/transaction" && [[ -f "$lock/transaction" ]] || exit 1
+    { IFS= read -r attempt; IFS= read -r previous; } < "$lock/transaction" || exit 1
+    [[ "$attempt" == 0 || "$attempt" == 1 ]] || exit 1
+    if [[ -n "$previous" ]]; then
+        [[ "$previous" == "$DATA_DIR"/.hermes-venv-previous-* ]] || exit 1
+        _runtime_no_links "$previous" && [[ -d "$previous" ]] || exit 1
+    fi
+    if [[ "$rc" != 0 && "$attempt" == 1 ]]; then
+        if [[ -e "$VENV_DIR" || -L "$VENV_DIR" ]]; then
+            failed=$(mktemp -d "$DATA_DIR/.hermes-venv-failed-XXXXXXXX") || exit 1
+            mv -T -- "$VENV_DIR" "$failed/venv" || exit 1
+            log_msg "[venv] Callback failed; new runtime retained at $failed/venv"
+        fi
+        if [[ -n "$previous" ]]; then
+            mv -T -- "$previous/venv" "$VENV_DIR" || exit 1
+            rmdir -- "$previous" || true
+            log_msg '[venv] Callback rollback restored the previous venv unchanged'
+        fi
+    fi
+    unlink -- "$lock/transaction" || exit 1
+    rmdir -- "$lock" || exit 1
+)

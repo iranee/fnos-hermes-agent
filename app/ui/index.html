@@ -861,8 +861,9 @@
     .backup-rules .backup-rule-note{margin-top:6px}
     .backup-rule-yes{color:var(--green)}.backup-rule-no{color:var(--text3)}.backup-rule-restore{color:var(--accent)}
     #backupRuntime[data-tone="ok"]{color:var(--green)}
-    #backupLastTask{margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle)}
-    #backupLastTaskTitle{font-size:13px;font-weight:600;margin-bottom:6px}
+    #backupLastTask{margin-top:8px;border-top:1px solid var(--border-subtle)}
+    #viewBackup #backupLastTaskTitle{font-weight:600}
+    #backupLastTask[open]>summary{margin-bottom:4px}
     #viewBackup #backupDiagnostics>summary{padding:10px 14px;border-top:1px solid var(--border)}
     #backupDiagnostics .backup-facts{margin-top:12px}
     #backupDiagnostics .backup-actions{margin-bottom:4px}
@@ -1543,24 +1544,24 @@
               <div class="backup-stage-track" id="backupStageTrack" role="progressbar" aria-label="阶段进度" aria-describedby="backupStageNote"><span id="backupStageFill"></span></div>
               <p class="upd-note" id="backupStageNote"></p>
             </div>
-            <section id="backupLastTask" aria-labelledby="backupLastTaskTitle" hidden>
-            <h3 id="backupLastTaskTitle">上次任务</h3>
-            <div id="backupResult"></div>
+            <details id="backupLastTask" hidden>
+              <summary id="backupLastTaskTitle">上次任务</summary>
+              <div id="backupResult"></div>
+              <p class="upd-note" id="backupTaskTime"></p>
+              <details id="backupOutputBox" hidden>
+                <summary>查看任务输出</summary>
+                <div class="log-box" id="backupOutput" role="log" tabindex="0" aria-label="备份与恢复任务输出"></div>
+              </details>
+            </details>
             <div class="service-error" id="backupResultError" role="alert"></div>
-            <p class="upd-note" id="backupTaskTime"></p>
             <div id="backupRecovery" hidden>
               <p>操作中断或失败后，服务可能仍处于暂停状态。请先检查任务输出和数据；解除暂停不会修复或恢复数据，仍需核查服务状态。</p>
               <div class="backup-actions"><button class="btn btn-warn" id="backupAcknowledge" type="button" onclick="askAcknowledgeBackup()" disabled><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconShield"/></svg><span class="backup-button-label">确认后解除暂停</span></button></div>
             </div>
-            <details id="backupOutputBox" hidden>
-              <summary>查看任务输出</summary>
-              <div class="log-box" id="backupOutput" role="log" tabindex="0" aria-label="备份与恢复任务输出"></div>
-            </details>
-            </section>
           </div>
         </section>
         <section class="card" aria-label="备份与恢复说明">
-          <details id="backupRules" open>
+          <details id="backupRules">
             <summary>每次备份会保存什么</summary>
             <div class="backup-rules">
               <div>
@@ -1759,6 +1760,43 @@
 
 <script>
 (function(){
+  var uiPreferencePrefix = 'hermes-ui-v1:';
+  function readUiPreference(name, fallback, choices){
+    try {
+      var value = JSON.parse(localStorage.getItem(uiPreferencePrefix + name));
+      if(typeof value === typeof fallback && (!choices || choices.indexOf(value) !== -1)) return value;
+    } catch(e){}
+    return fallback;
+  }
+  function saveUiPreference(name, value){
+    try { localStorage.setItem(uiPreferencePrefix + name, JSON.stringify(value)); } catch(e){}
+  }
+  function bindUiDetails(details, name){
+    var lastOpen = readUiPreference(name, details.open);
+    details.open = lastOpen;
+    function remember(){
+      if(lastOpen === details.open) return;
+      lastOpen = details.open;
+      saveUiPreference(name, lastOpen);
+    }
+    details.addEventListener('toggle', remember);
+    return remember;
+  }
+  function initUiPreferences(){
+    var rememberDetails = Array.from(document.querySelectorAll('details[id]'), function(details){
+      return bindUiDetails(details, 'details:' + details.id);
+    });
+    ['streamToggleInput', 'updProxyDownload', 'updLogFollow'].forEach(function(id){
+      var input = document.getElementById(id);
+      input.checked = readUiPreference('checked:' + id, input.checked);
+      input.addEventListener('change', function(){ saveUiPreference('checked:' + id, input.checked); });
+    });
+    document.getElementById('webappExternalEntryUrl').addEventListener('change', function(){
+      saveUiPreference('externalAddress', this.value);
+    });
+    // toggle 事件异步派发，离开页面时补存最终状态。
+    window.addEventListener('pagehide', function(){ rememberDetails.forEach(function(remember){ remember(); }); });
+  }
   // ─── 主题 ───
   // 三态：'light'/'dark' 显式指定，'system' 跟随系统，持久化沿用 localStorage 'fnos-theme-mode'，
   // 页面呈现仍通过 body[theme-mode=light|dark] 属性驱动既有 CSS，主题状态只有这一套
@@ -1937,11 +1975,8 @@
       }
     }
     if(view === 'overview'){
-      logStreaming = false;
-      document.getElementById('streamToggleInput').checked = false;
-      updateStreamUI();
-      // 进入概览页时默认加载 Monitor 日志
-      setLogSource('monitor');
+      toggleStreaming();
+      applyLogFilters(true);
       refreshSysInfoDelayed();
     } else {
       stopLogRefresh();
@@ -2042,6 +2077,7 @@
       if(item.details.size){
         if(!details){
           details = document.createElement('details'); details.className = 'ui-notice-details';
+          bindUiDetails(details, 'noticeDetails:' + key);
           var summary = document.createElement('summary'); summary.textContent = '诊断详情';
           details.appendChild(summary); details.appendChild(document.createElement('div')); content.appendChild(details);
         }
@@ -2680,7 +2716,8 @@
     });
     var has = function(value){ return items.some(function(item){ return item[0] === value; }); };
     var current = d ? 'http://' + location.hostname + ':' + d.port : '';
-    var selected = has(select.value) ? select.value : has(current) ? current : items.length ? items[0][0] : '';
+    var remembered = readUiPreference('externalAddress', '');
+    var selected = has(remembered) ? remembered : has(select.value) ? select.value : has(current) ? current : items.length ? items[0][0] : '';
     if(!items.length) items.push(['', '未获取到 NAS 网卡地址']);
     if(select.options.length !== items.length || items.some(function(item, i){
       return select.options[i].value !== item[0] || select.options[i].textContent !== item[1];
@@ -3647,17 +3684,24 @@
       all:['monitor','agent','gateway','error','gui']
     }
   };
+  [['source', 'source'], ['level', 'level'], ['component', 'comp'], ['lines', 'lines']].forEach(function(item){
+    var choices = Array.from(document.querySelectorAll('[data-log-' + item[1] + ']'), function(button){
+      var value = button.getAttribute('data-log-' + item[1]);
+      return item[0] === 'lines' ? Number(value) : value;
+    });
+    _logState[item[0]] = readUiPreference('log:' + item[0], _logState[item[0]], choices);
+  });
   var logStreaming = false;
   var logRefreshInterval = null;
 
   // 选择日志来源并重新拉取
-  window.setLogSource = function(s){ _logState.source = s || 'monitor'; applyLogFilters(true); };
+  window.setLogSource = function(s){ _logState.source = s || 'monitor'; saveUiPreference('log:source', _logState.source); applyLogFilters(true); };
   // 选择级别，在已拉取数据上即时过滤
-  window.setLogLevel = function(l){ _logState.level = l || 'all'; applyLogFilters(false); };
+  window.setLogLevel = function(l){ _logState.level = l || 'all'; saveUiPreference('log:level', _logState.level); applyLogFilters(false); };
   // 选择组件，在已拉取数据上即时过滤
-  window.setLogComponent = function(c){ _logState.component = c || 'all'; applyLogFilters(false); };
+  window.setLogComponent = function(c){ _logState.component = c || 'all'; saveUiPreference('log:component', _logState.component); applyLogFilters(false); };
   // 选择显示行数，需要重新拉取（行数决定后端返回条数）
-  window.setLogLines = function(n){ _logState.lines = n || 100; applyLogFilters(true); };
+  window.setLogLines = function(n){ _logState.lines = n || 100; saveUiPreference('log:lines', _logState.lines); applyLogFilters(true); };
 
   function applyLogFilters(refetch){
     updateLogFilterUI();
@@ -3874,7 +3918,7 @@
 
   // 模型页独立状态。身份始终为 source + id。快照只读，表单补丁单独构建。
   var settingsState = {
-    config: { providers: [], model: {} }, loaded: false, tab: 'configured',
+    config: { providers: [], model: {} }, loaded: false, tab: readUiPreference('modelTab', 'configured', ['configured', 'official', 'custom']),
     editingKey: null, original: null, editRevision: '', saving: false, activateOnSave: false,
     loadSequence: 0, modalSequence: 0, remote: Object.create(null), testSequence: 0
   };
@@ -3948,7 +3992,7 @@
     if(settingsState.saving) return;
     settingsCloseModal(); settingsPageNotice(''); return settingsLoad();
   };
-  window.settingsSetTab = function(tab){ settingsState.tab = tab; settingsRenderProviders(); };
+  window.settingsSetTab = function(tab){ settingsState.tab = tab; saveUiPreference('modelTab', tab); settingsRenderProviders(); };
 
   // 提交的修改（PATCH 请求）只包含表单里实际编辑过的字段。models 列表、打了掩码的密钥、无法识别的元数据和备用模型摘要都不会发回服务器。
   async function settingsSaveConfig(patch, revision){
@@ -4572,7 +4616,7 @@
     if(backupRecoveryRequired() || !s.storage.available) return false;
     if(kind === 'delete') return backupView.listed && !backupView.listError;
     if(kind === 'rebuild') return s.runtime.sourceReady && !backupView.editing;
-    if(backupView.editing || !s.runtime.sourceReady || !s.runtime.runtimeReady) return false;
+    if(backupView.editing || !s.runtime.sourceReady || !s.runtime.runtimeReady || String(s.runtime.version || '').replace(/^v/, '') !== '0.23.5') return false;
     if(kind === 'restore') return backupDetailReady() && backupView.detail.complete !== false &&
       backupView.files.some(function(file){ return file.name === backupView.selected && file.complete !== false; });
     return kind === 'backup';
@@ -4696,16 +4740,22 @@
       if(selected && focus) button.focus();
     });
   }
+  var backupDetailTab = readUiPreference('backupTab', 'Contents', ['Contents', 'Log']);
+  function selectBackupDetailTab(tab, focus){
+    backupDetailTab = tab;
+    saveUiPreference('backupTab', tab);
+    renderBackupDetailTab(tab, focus);
+  }
   ['Contents', 'Log'].forEach(function(key, index){
     var button = backupEl('backup' + key + 'Tab');
-    button.addEventListener('click', function(){ renderBackupDetailTab(key, false); });
+    button.addEventListener('click', function(){ selectBackupDetailTab(key, false); });
     button.addEventListener('keydown', function(event){
       var target;
       if(event.key === 'ArrowLeft' || event.key === 'ArrowRight') target = index ? 'Contents' : 'Log';
       else if(event.key === 'Home') target = 'Contents';
       else if(event.key === 'End') target = 'Log';
       else return;
-      event.preventDefault(); renderBackupDetailTab(target, true);
+      event.preventDefault(); selectBackupDetailTab(target, true);
     });
   });
   function renderBackupDetail(){
@@ -4741,7 +4791,7 @@
     backupEl('backupDetailLogNote').textContent = !d ? '' : !d.logAvailable ? '这份备份没有记录日志。' : !d.log ? '备份日志是空的。' : '这是备份当时留下的记录，用于排查问题。';
     backupEl('backupDetailLog').hidden = !d || !d.logAvailable || !d.log;
     renderBackupLog('backupDetailLog', d && d.logAvailable ? d.log : '');
-    renderBackupDetailTab('Contents', false);
+    renderBackupDetailTab(backupDetailTab, false);
     renderBackupDistribution(d);
     backupEl('backupDetailTotal').textContent = d ? '共 ' + backupContentSummary(d).sum + ' 个可恢复文件；不代表容量或消息数。' : '';
     backupEl('backupDetailImpact').textContent = d ? '恢复这份备份后：同名业务文件（包括数据库）会被替换，未归档的文件原样保留；程序与运行环境不受影响。' +
@@ -4920,9 +4970,9 @@
     backupEl('backupDir').textContent = s ? s.storage.backupDir || '未就绪' : '待检测';
     backupEl('backupRuntime').textContent = !s ? '待检测' :
       (backupView.statusError || backupView.uncertain ? '状态待确认；上次读取：' : '') +
-      (!s.runtime.sourceReady ? '本机没有源码，请到更新页构建更新环境' : !s.runtime.runtimeReady ? '运行环境未就绪，可重建' : '源码与运行环境已就绪') +
+      (!s.runtime.sourceReady ? '本机没有源码，请到更新页构建更新环境' : !s.runtime.runtimeReady ? '运行环境未就绪，可重建' : String(s.runtime.version || '').replace(/^v/, '') !== '0.23.5' ? '请先将内核升级到 0.23.5 后使用备份' : '源码与运行环境已就绪') +
       (s.runtime.version ? '（' + s.runtime.version + '）' : '');
-    backupEl('backupRuntime').dataset.tone = s && s.runtime.sourceReady && s.runtime.runtimeReady &&
+    backupEl('backupRuntime').dataset.tone = s && s.runtime.sourceReady && s.runtime.runtimeReady && String(s.runtime.version || '').replace(/^v/, '') === '0.23.5' &&
       !backupView.statusError && !backupView.uncertain && !s.error && !s.runtime.error && !s.storage.error ? 'ok' : '';
     backupEl('backupRuntimeReason').textContent = s ? [s.storage.error, s.runtime.reason].filter(Boolean).join('；') : '';
     var knownSizes = backupView.files.every(function(file){ return file.size !== null && file.size !== undefined && file.size !== '' && Number.isFinite(Number(file.size)) && Number(file.size) >= 0; });
@@ -4934,7 +4984,8 @@
     backupEl('backupGate').textContent = recovery ? '维护暂停：请先检查输出和数据，再确认解除暂停。' :
       byKernel ? maintenanceLabel() + '，完成后可备份、恢复或删除。' :
       backupRunning() ? '后台任务忙，暂时不能备份、恢复或删除。' : !s ? '' : !s.storage.available ? '共享目录不可用，请检查后刷新。' :
-      !s.runtime.sourceReady || !s.runtime.runtimeReady ? '备份与恢复需要健康运行环境；仍可查看备份并编辑删除。' : '';
+      !s.runtime.sourceReady || !s.runtime.runtimeReady ? '备份与恢复需要健康运行环境；仍可查看备份并编辑删除。' :
+      String(s.runtime.version || '').replace(/^v/, '') !== '0.23.5' ? '备份与恢复仅支持 Hermes 0.23.5，请先到更新页升级内核；仍可查看和删除已有备份。' : '';
     backupEl('backupDeleteResult').textContent = backupView.deleteResult;
     backupEl('backupCreate').disabled = !backupCan('backup');
     backupEl('backupRestore').disabled = !backupCan('restore');
@@ -4978,7 +5029,6 @@
     var output = job && typeof job.output === 'string' ? job.output : '';
     renderBackupLog('backupOutput', output);
     backupEl('backupOutputBox').hidden = !output;
-    if(job && (job.state === 'failed' || job.state === 'interrupted') && output) backupEl('backupOutputBox').open = true;
     renderBackupList();
     renderBackupDetail();
     syncGatewayHold();
@@ -7101,6 +7151,7 @@
     };
   }
 
+  initUiPreferences();
   // URL 优先，旧入口回到概览，不迁移、清理或覆盖既有浏览器存储。
   (function(){
     var view = new URLSearchParams(window.location.search).get('view');

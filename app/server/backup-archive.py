@@ -70,6 +70,8 @@ def mapped(name, prefix):
 def excluded(relative, extra=()):
     p = parts(relative)
     lowered = [s.casefold() for s in p]
+    if lowered[0] in {"portal-recovery", "lost+found"}:
+        return True
     root_entry = lowered[2] if len(lowered) >= 3 and lowered[0] == "profiles" else lowered[0]
     if root_entry in {"installs", "tools"}:  # pinned PM_RUNTIME_ROOT_DIRS (cache is below)
         return True

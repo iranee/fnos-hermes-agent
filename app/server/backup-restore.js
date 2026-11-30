@@ -528,6 +528,9 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (kind !== "rebuild" && (!before.runtime.sourceReady || !before.runtime.runtimeReady)) {
       throw fail("kernel-missing", "没有健康的匹配内核，请先重建；仍可查询备份列表和状态");
     }
+    if (kind !== "rebuild" && String(before.runtime.version || "").replace(/^v/, "") !== "0.23.5") {
+      throw fail("backup-kernel-version", "备份与恢复仅支持 Hermes 0.23.5，请先到更新页将内核升级到 0.23.5；仍可查看和删除已有备份", 409);
+    }
     locations(true);
     initialize(); migrateLegacy();
     if (["live", "unknown"].includes(legacyProbe)) throw fail("operation-busy");

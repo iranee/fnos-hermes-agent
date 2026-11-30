@@ -10,7 +10,7 @@ on:
       version:
         description: '应用版本：内核版本-序号，可带 -B 或 -C；默认填写当前版本'
         required: false
-        default: '0.23.4-23'
+        default: '0.23.5-01'
         type: string
 
 permissions:
@@ -139,7 +139,7 @@ jobs:
           footer = ('安装包：x86_64（Intel/AMD）与 ARM（aarch64）设备通用同一个包，两种包型均为 platform=all。\n\n'
                     '- 完整版 `fnos-hermes-agent_v' + version + '_all.fpk`：内置 Hermes 内核 ' + os.environ['NOTES_CORE'] + '、WebApp、Dashboard 和 TUI，适用于首次安装、重装及升级。\n'
                     '- 仅应用升级包 `fnos-hermes-agent_v' + version + '_upgrade_all.fpk`：仅排除 Hermes 源码，TUI、私有库、面板及其余资源完整保留；不设旧应用版本门槛，升级时保留设备上的现有内核。运行 Hermes 仍需可用的源码和运行环境，首次安装请选择完整版。\n\n'
-                    '运行环境在安装时联网下载；备份与恢复需要可用的源码和运行环境。安装前请校验对应的 SHA256 文件。')
+                    '运行环境在安装时联网下载。备份与恢复仅支持官方 Hermes 0.23.5；现有内核不是该版本时，请先到更新页升级内核。安装前请校验对应的 SHA256 文件。')
           Path('dist/release-notes.md').write_text((body + '\n\n' if body else '') + footer + '\n', encoding='utf-8')
           PY
       - uses: actions/upload-artifact@v7.0.2

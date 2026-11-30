@@ -1,4 +1,6 @@
 #!/bin/bash
+readonly FNOS_PACKAGE_MODE=full
+readonly FNOS_MIN_FULL_VERSION=0.0.0
 # hook 只使用系统工具，禁止继承应用 venv 等可写目录。shell 函数仍可用于隔离测试。
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 # BEGIN shared hook logging：以下公共日志块在六个钩子中保持一致。
@@ -193,6 +195,27 @@ read_process_uids() {
         esac
     done <<< "$text"
     [[ "$n" == 1 && "$parents" == 1 ]]
+}
+
+# 全量扫描快筛：bash 内置读取不 fork；四个 UID 都不是包账户才跳过，读不准或混合交给严格读取。
+foreign_uid_process() {
+    local line uid parent count=0 parents=0 uids=""
+    local -a values=()
+    while IFS= read -r line; do
+        case "$line" in
+            Uid:*)
+                count=$((count + 1))
+                read -r -a values <<< "${line#Uid:}"
+                [[ ${#values[@]} == 4 ]] || return 1
+                for uid in "${values[@]}"; do [[ "$uid" =~ ^(0|[1-9][0-9]*)$ ]] || return 1; done
+                uids="${values[*]}" ;;
+            PPid:*)
+                parents=$((parents + 1))
+                read -r parent <<< "${line#PPid:}"
+                [[ "$parent" =~ ^[0-9]+$ ]] || return 1 ;;
+        esac
+    done 2>/dev/null < "/proc/$1/status" || return 1
+    [[ "$count" == 1 && "$parents" == 1 && " $uids " != *" $PACKAGE_UID "* ]]
 }
 
 package_uids() { [[ "$PROC_UIDS" == "$PACKAGE_UID $PACKAGE_UID $PACKAGE_UID $PACKAGE_UID" ]]; }
@@ -492,6 +515,9 @@ collect_owned() {
     for entry in /proc/[0-9]*; do
         pid="${entry##*/}"
         if preflight_ancestor "$pid"; then continue; fi
+        # 能认领的进程四个 UID 必须都是专属包账户。其他账户的进程不属于本应用：
+        # 不读它的参数和环境，也不因为路径沾到应用目录就阻塞安装。
+        if foreign_uid_process "$pid"; then continue; fi
         retry=0 start="" uids=""
         while :; do
             owned=0
@@ -622,18 +648,13 @@ check_socket() {
 # 真实目录替换目录符号链接，所以这里只移除这一个已知链接。链接目标和 DATA_DIR 下的文件全部保留。
 # 真实的 hermes-src 目录不动，交给 fnOS 处理。
 # 旧版源码链接释放：开始
-release_legacy_source_link() (
-    local source="$APP_DIR/hermes-src" target home
-    [[ -d "$APP_DIR" && -L "$source" ]] || exit 0
-    target=$(readlink -- "$source") || fail 'Cannot read app source link'
-    home=$(cd -P -- "$TRIM_PKGHOME" 2>/dev/null && pwd -P) || home="$TRIM_PKGHOME"
-    [[ "$target" == "$DATA_DIR/.hermes-current/hermes-src" || "$target" == "$home/data/.hermes-current/hermes-src" ]] ||
-        fail "Unknown app source link destination: $target"
-    unlink -- "$source" || fail 'Cannot remove legacy app source link'
-    log_msg "Removed legacy app source link $source -> $target; linked generation retained in DATA_DIR"
-)
-# 旧版源码链接释放：结束
+package_preflight() {
+    HOOK_STAGE=package-preflight
+    log_msg '宽松复用：跳过旧版本、源码、安装记录、依赖哈希和运行时健康预检；不执行旧解释器或旧钩子。'
+    log_msg '此步骤放行不代表内核可运行；缺失源码或运行时须在安装后另行恢复，安装失败仍可能触发平台清理。'
+}
 
+package_preflight
 HOOK_STAGE=preflight
 [[ -d /proc/self && -r /proc/net/unix ]] || fail 'Linux procfs is required for safe preflight'
 log_msg "Preflight APP_DIR=$APP_DIR DATA_DIR=$DATA_DIR"
@@ -642,7 +663,5 @@ capture_preflight_ancestors
 stop_owned
 check_socket
 quarantine_pid_files
-HOOK_STAGE=legacy-link
-release_legacy_source_link || fail 'Legacy source link release failed; refusing APPDEST replacement'
 log_msg 'Preflight complete; user data and socket paths preserved'
 exit 0

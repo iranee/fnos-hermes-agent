@@ -26,6 +26,10 @@ log_msg() { printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE
 if [[ "${1:-}" == stop ]]; then
     export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 else
+    # DATA may have been removed while the shared backups survived. Recreate only
+    # the private empty directory so Node can expose the explicit recovery action.
+    [[ ! -L "$TRIM_PKGHOME/data" ]] || exit 1
+    [[ -d "$TRIM_PKGHOME" ]] && mkdir -p -- "$TRIM_PKGHOME/data" || exit 1
     for dir in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR"; do
         if [[ ! -d "$dir" ]]; then
             printf 'Required directory missing: %s\n' "$dir" >&2
@@ -93,6 +97,7 @@ read_nul() {
 read_uids() {
     local text line count=0
     local -a fields
+    PROC_UIDS=''
     text=$(cat -- "/proc/$1/status" 2>/dev/null) || return 1
     while IFS= read -r line; do
         [[ "$line" == Uid:* ]] || continue
@@ -102,6 +107,20 @@ read_uids() {
         PROC_UIDS="${fields[*]:1}"
     done <<< "$text"
     [[ "$count" == 1 ]]
+}
+
+# 停止扫描快筛：bash 内置读取不 fork；四个 UID 都不是包账户才跳过，读不准或混合交给严格读取。
+foreign_uid_process() {
+    local line count=0 uids=''
+    local -a fields
+    while IFS= read -r line; do
+        [[ "$line" == Uid:* ]] || continue
+        ((count+=1))
+        read -r -a fields <<< "$line"
+        [[ ${#fields[@]} == 5 && "${fields[*]:1}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]] || return 1
+        uids="${fields[*]:1}"
+    done 2>/dev/null < "/proc/$1/status" || return 1
+    [[ "$count" == 1 && -n "$PACKAGE_UID" && " $uids " != *" $PACKAGE_UID "* ]]
 }
 
 # 判断基准目录只取仍存在的 APP/DATA 真实目录（不是符号链接），绝不从 venv 解释器路径反推。
@@ -276,12 +295,47 @@ req.on("error", () => process.exit(1));
 ' "$SOCKET_PATH" >/dev/null 2>&1
 }
 
+find_panel_node() {
+    local candidate app version major best=0
+    NODE_BIN=$(command -v node) || NODE_BIN=''
+    if [[ -n "$NODE_BIN" ]] && "$NODE_BIN" --version >/dev/null 2>&1; then return 0; fi
+    NODE_BIN=''
+    for candidate in /var/apps/nodejs*/target/bin/node; do
+        app="${candidate%/target/bin/node}"
+        [[ "${app##*/}" =~ ^nodejs(_v[0-9]+)?$ && -x "$candidate" ]] || continue
+        version=$("$candidate" --version 2>/dev/null) || continue
+        [[ "$version" =~ ^v([0-9]+)\. ]] || continue
+        major="${BASH_REMATCH[1]}"
+        if (( major >= 22 && major > best )); then NODE_BIN="$candidate"; best="$major"; fi
+    done
+    [[ -n "$NODE_BIN" ]] || { log_msg '管理面板找不到可用的 Node，请先恢复 fnOS Node.js 依赖应用'; return 1; }
+}
+
+ensure_shared_storage() {
+    local detail
+    if detail=$("$NODE_BIN" --input-type=module -e '
+import { pathToFileURL } from "node:url";
+try {
+    const { createSharedStorage } = await import(pathToFileURL(`${process.env.APP_DIR}/server/shared-storage.js`).href);
+    const { root } = createSharedStorage({ appDir: process.env.APP_DIR, dataDir: process.env.DATA_DIR, varDir: process.env.VAR_DIR }).ensure();
+    console.log(`共享目录已就绪：${root}（backups/.backup-state）`);
+} catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+}
+' 2>&1); then
+        log_msg "$detail"
+    else
+        log_msg "共享目录初始化失败：$detail；继续启动管理面板，请检查共享路径、挂载和访问权限后重试"
+    fi
+}
+
 start_process() {
     local pid='' entry found='' start='' deadline
-    NODE_BIN=$(command -v node) || { log_msg 'node not found'; return 1; }
-    "$NODE_BIN" --version >/dev/null 2>&1 || { log_msg 'node cannot run'; return 1; }
+    find_panel_node || return 1
     [[ -r "$BOOT_SCRIPT" ]] || { log_msg "Missing $BOOT_SCRIPT"; return 1; }
     check_ports || return 1
+    ensure_shared_storage
 
     # PID 文件丢失时只接管归属明确的 boot，不抢占现有 socket。
     for entry in /proc/[0-9]*; do
@@ -370,6 +424,8 @@ package_uids_match() {
 
 classify_stop() {
     local kind key expected
+    PROC_REASON=package-uid-unverified
+    [[ -z "$PACKAGE_UID" ]] || package_uids_match || return 1
     for kind in boot gateway dashboard; do
         if known_command "$kind" && known_environment "$kind"; then
             STOP_KIND="$kind"
@@ -411,6 +467,8 @@ stop_snapshot() {
     for entry in /proc/[0-9]*; do
         pid="${entry##*/}"
         valid_pid "$pid" || continue
+        # 已认领的 PID 仍须复核，不能因 UID 改变而误报已停止。
+        if [[ -z "${STOP_STARTS[$pid]+present}" ]] && foreign_uid_process "$pid"; then continue; fi
         ok=0
         read_identity "$pid" '' '' stop && ok=1
         reason="$PROC_REASON"

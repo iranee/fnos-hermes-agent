@@ -1,4 +1,7 @@
 #!/bin/bash
+readonly FNOS_PACKAGE_MODE=full
+readonly FNOS_MIN_FULL_VERSION=0.0.0
+FNOS_RUNTIME_TRANSACTION_OWNED=0
 # BEGIN shared hook logging：以下公共日志块在六个钩子中保持一致。
 HOOK_LOG_FILE=/tmp/install_hermes_agent.log
 HOOK_NAME="${0##*/}"
@@ -352,15 +355,42 @@ log_msg "hermes-agent target version: ${HERMES_VERSION}"
 # ---------------------------------------------------------------------------
 HOOK_STAGE=runtime-helper
 . "${APP_DIR}/config/bootstrap/install-runtime.sh"
-HOOK_STAGE=ensure-uv
-ensure_uv
-HOOK_STAGE=ensure-node
-ensure_node
-HOOK_STAGE=install-runtime
-install_runtime
+callback_exit() {
+    local rc=$?
+    trap - EXIT
+    if ! finish_deferred_runtime "$rc"; then
+        printf 'ERROR: deferred runtime cleanup failed; all generations retained
+' >&2
+        [[ "$rc" != 0 ]] || rc=1
+    fi
+    hook_exit "$rc"
+}
+trap callback_exit EXIT
+case "$FNOS_PACKAGE_MODE" in full|upgrade) ;; *) toast_err '无效应用包型'; exit 1 ;; esac
+FNOS_KEEP_KERNEL=0
+if [[ "$FNOS_PACKAGE_MODE" == upgrade || -e "$DATA_DIR/.hermes-src/active.json" || -L "$DATA_DIR/.hermes-src/active.json" ]]; then
+    HOOK_STAGE=reuse-runtime
+    FNOS_KEEP_KERNEL=1
+    log_msg '宽松复用：不执行源码、记录、解释器、模块、CLI 或 Node/npm 版本健康校验；不重建或同步旧运行时。'
+    for retained in "$DATA_DIR/packaged-kernels" "$DATA_DIR/.hermes-src" "$VENV_DIR/bin/python3" "$DATA_DIR/node/bin/node"; do
+        if [[ -e "$retained" ]]; then
+            log_msg "保留路径存在：$retained"
+        else
+            log_msg "警告：保留路径缺失或链接失效：$retained；不据此拒绝安装，也不假定内核健康。"
+        fi
+    done
+else
+    HOOK_STAGE=ensure-uv
+    ensure_uv
+    HOOK_STAGE=ensure-node
+    ensure_node
+    HOOK_STAGE=install-runtime
+    FNOS_DEFER_PACKAGE_SELECTION=1 FNOS_RUNTIME_CALLBACK_TRANSACTION=1 install_runtime
+    FNOS_RUNTIME_TRANSACTION_OWNED=1
+fi
 
 # 让运行时沿用持久 uv，不以旧 executable/版本比较跳过健康校验。
-if [ -x "${UV_BIN}/uv" ] && [ -d "${VENV_DIR}/bin" ] && [ ! -L "${VENV_DIR}/bin" ]; then
+if [[ "$FNOS_KEEP_KERNEL" != 1 ]] && [ -x "${UV_BIN}/uv" ] && [ -d "${VENV_DIR}/bin" ] && [ ! -L "${VENV_DIR}/bin" ]; then
     if [[ ! -e "$VENV_DIR/bin/uv" && ! -L "$VENV_DIR/bin/uv" ]]; then
         ln -s "${UV_BIN}/uv" "${VENV_DIR}/bin/uv"
     fi
@@ -375,7 +405,7 @@ log_msg "version cache cleared"
 # ---------------------------------------------------------------------------
 HOOK_STAGE=deploy-prompts
 PROMPTS_SRC="${APP_DIR}/config/prompts"
-if [ -d "${PROMPTS_SRC}" ]; then
+if [[ "$FNOS_KEEP_KERNEL" != 1 && -d "${PROMPTS_SRC}" ]]; then
     # skills/ — 仅补缺失文件，保留用户修改
     if [ -d "${PROMPTS_SRC}/skills" ]; then
         mkdir -p "${DATA_DIR}/skills"
@@ -422,7 +452,9 @@ if [ -n "${TRIM_USERNAME}" ]; then
     else
         log_msg "chmod 775 ${APP_DIR} → FAILED (exit=$?)"
     fi
-    if repair_data_ownership; then
+    if [[ "$FNOS_KEEP_KERNEL" == 1 ]]; then
+        log_msg "Retained kernel/venv ownership and modes unchanged"
+    elif repair_data_ownership; then
         log_msg "DATA_DIR ownership repaired; original modes preserved"
     else
         toast_err "数据归属修复失败；未完成升级，请查看权限错误日志：${HOOK_LOG_FILE}"
@@ -434,6 +466,9 @@ if [ -n "${TRIM_USERNAME}" ]; then
 else
     log_msg "TRIM_USERNAME 为空，跳过权限修复"
 fi
+
+HOOK_STAGE=publish-package-selection
+publish_package_selection
 
 trap - ERR
 log_msg "upgrade_callback finished successfully."

@@ -128,26 +128,116 @@ if [ "${wizard_delete_data:-}" = "true" ]; then
         printf 'Deletion target is a symlink; data preserved for manual confirmation.\n' >&2
         exit 1
     fi
-    HOOK_STAGE=delete-data
-    printf 'Deleting data target: %q\n' "${TRIM_PKGHOME}/data"
-    if rm -rf "${TRIM_PKGHOME}/data"; then
-        printf 'Data deletion completed: %q\n' "${TRIM_PKGHOME}/data"
-    else
-        UNINSTALL_RC=$?
-        printf 'ERROR: data deletion failed rc=%s target=%q\n' "$UNINSTALL_RC" "${TRIM_PKGHOME}/data" >&2
-    fi
-    if [ -n "${TRIM_PKGVAR}" ]; then
-        printf 'Deleting var target: %q\n' "${TRIM_PKGVAR}"
-        if rm -rf "${TRIM_PKGVAR}"; then
-            printf 'Var deletion completed: %q\n' "${TRIM_PKGVAR}"
-        else
-            delete_rc=$?
-            printf 'ERROR: var deletion failed rc=%s target=%q\n' "$delete_rc" "${TRIM_PKGVAR}" >&2
-            [[ "$UNINSTALL_RC" != 0 ]] || UNINSTALL_RC="$delete_rc"
-        fi
-    else
-        printf 'TRIM_PKGVAR is empty; var deletion skipped.\n'
-    fi
+    HOOK_STAGE=delete-private-data
+    # Self-contained: APPDEST may already be gone. Never run an old app helper.
+    /usr/bin/python3 -I -B - "$TRIM_PKGHOME" "$TRIM_PKGVAR" <<'FNOS_PRIVATE_DELETE' || UNINSTALL_RC=$?
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+
+def overlaps(a, b):
+    return a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def mount_id(fd):
+    text = Path(f'/proc/self/fdinfo/{fd}').read_text()
+    return next(line.split(':', 1)[1].strip() for line in text.splitlines() if line.startswith('mnt_id:'))
+
+
+def remove_private(home, var):
+    home = Path(home).resolve(strict=True)
+    var = Path(var)
+    if var.is_symlink() or (home/'data').is_symlink():
+        raise RuntimeError('私有删除目标是链接；保留全部内容')
+    var = var.resolve()
+    targets = [home/'data', var]
+    if any(p == Path(p.anchor) for p in targets) or overlaps(home/'data', var):
+        raise RuntimeError('私有删除目标重叠或为根目录')
+    values = [s for s in re.findall(r'(?:[A-Za-z]:[\\/])?[^:]+', os.environ.get('TRIM_DATA_SHARE_PATHS', '')) if s]
+    values += ['/var/apps/hermes-agent/share/hermes-agent', '/var/apps/hermes-agent/shares/hermes-agent']
+    if 'FNOS_SHARED_ROOT' in os.environ:
+        if os.environ.get('NODE_ENV') != 'test':
+            raise RuntimeError('FNOS_SHARED_ROOT 仅允许在显式测试环境使用')
+        values.append(os.environ['FNOS_SHARED_ROOT'])
+    protected = [Path(s).resolve() for s in values if Path(s).is_absolute()]
+    app = os.environ.get('TRIM_APPDEST')
+    if app:
+        protected.append(Path(app).resolve())
+    for target in targets:
+        if any(overlaps(target, shared) for shared in protected):
+            raise RuntimeError(f'删除目标与共享/应用路径重叠，拒绝删除：{target}')
+    # Reject bind mounts too, including same-device mounts. No deletion before all targets pass.
+    mounts = []
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        fields = line.split()
+        decode = lambda value: Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), value))
+        mounts.append((fields[2], decode(fields[3]), decode(fields[4])))
+    def backing(location):
+        candidates = [m for m in mounts if location.is_relative_to(m[2])]
+        if not candidates:
+            raise RuntimeError('无法核实删除目标的底层挂载，保留全部内容')
+        device, root, point = max(candidates, key=lambda m: len(m[2].parts))
+        return device, root/location.relative_to(point)
+    for target in targets:
+        device, location = backing(target)
+        for shared in protected:
+            shared_device, shared_location = backing(shared)
+            if device == shared_device and overlaps(location, shared_location):
+                raise RuntimeError('删除目标与共享/应用路径存在底层挂载重叠，保留全部内容')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    opened = []
+    def walk(fd, deleting=False):
+        for name in os.listdir(fd):
+            before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(before.st_mode):
+                child = os.open(name, flags, dir_fd=fd)
+                try:
+                    now = os.fstat(child)
+                    if (before.st_dev, before.st_ino) != (now.st_dev, now.st_ino) or mount_id(fd) != mount_id(child):
+                        raise RuntimeError('目录变化或包含嵌套挂载，停止删除')
+                    walk(child, deleting)
+                finally:
+                    os.close(child)
+                if deleting:
+                    os.rmdir(name, dir_fd=fd)
+            elif deleting:
+                os.unlink(name, dir_fd=fd)  # unlink a symlink itself; never follow its target.
+    try:
+        for target in targets:
+            if not target.exists():
+                continue
+            if any(m[2].is_relative_to(target) for m in mounts):
+                raise RuntimeError(f'删除目标包含挂载点，保留全部内容：{target}')
+            parent = os.open(target.parent, flags)
+            try:
+                fd = os.open(target.name, flags, dir_fd=parent)
+            except BaseException:
+                os.close(parent)
+                raise
+            opened.append((target, parent, fd))
+            walk(fd)
+        for target, parent, fd in opened:
+            current = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+            if (current.st_dev, current.st_ino) != (os.fstat(fd).st_dev, os.fstat(fd).st_ino):
+                raise RuntimeError('私有删除根在操作中改变')
+            walk(fd, True)
+            os.rmdir(target.name, dir_fd=parent)
+            print(f'已删除私有数据：{target}；共享目录里的备份未删除')
+    finally:
+        for _, parent, fd in opened:
+            os.close(fd)
+            os.close(parent)
+
+
+try:
+    remove_private(*sys.argv[1:])
+except Exception as error:
+    print(f'安全卸载停止：{error}', file=sys.stderr)
+    raise SystemExit(1)
+FNOS_PRIVATE_DELETE
 else
     printf 'Deletion not requested; preserving data=%q var=%q\n' "${TRIM_PKGHOME}/data" "${TRIM_PKGVAR:-}"
 fi

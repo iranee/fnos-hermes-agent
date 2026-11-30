@@ -8,7 +8,8 @@
 #        ./build.sh --version 0.23.1-022   # 换内核版本时必须指定
 #        ./build.sh --check-only    # 校验源码/TUI、私有库/许可与 fnos-cli Skill，不写版本、不打包
 #
-# 输出: dist/fnos-<app>_v<版本>_all.fpk（platform=all），x86_64 与 ARM（aarch64）设备共用这一个包。
+# 输出: dist/fnos-<app>_v<版本>_all.fpk 与 dist/fnos-<app>_v<版本>_upgrade_all.fpk。
+#   完整版把核心源码作为单个归档放在 hermes-kernel/；仅应用升级包只排除这个目录，保留 TUI 等全部其他载荷；两包 platform=all。
 #   包内同时带 lib/x64 与 lib/arm64 两份私有 libatomic，设备上按 uname -m 选用。
 #
 # 版本号规则: <内核版本>-<序号>，从 102 起每次打包 +1，不按日期重置。
@@ -116,7 +117,13 @@ arch_vars() {
     GCC_BASE_DEB="gcc-12-base_${NATIVE_VERSION}_${DEB_ARCH}.deb"
 }
 # 已安装的旧版本检查更新时只认 _x86_64/_amd64/_arm64 后缀，_all 会被当作不分架构的通用包，两种设备都能拿到。
-fpk_name() { printf 'fnos-%s_v%s_all.fpk' "$APP_NAME" "$VERSION"; }
+fpk_name() {
+    case "$1" in
+        full) printf 'fnos-%s_v%s_all.fpk' "$APP_NAME" "$VERSION" ;;
+        upgrade) printf 'fnos-%s_v%s_upgrade_all.fpk' "$APP_NAME" "$VERSION" ;;
+        *) die "内部错误：未知包型 $1" ;;
+    esac
+}
 
 verify_native_asset() {
     [[ ! -L "$1" && -f "$1" ]] && [[ "$(stat -c %s -- "$1")" == "$3" ]] && verify_sha256 "$1" "$2"
@@ -216,22 +223,25 @@ info "应用: $APP_NAME  当前版本: $CURRENT_VERSION  内核: $HERMES_VERSION
 step "2. 计算本次打包版本号"
 # -----------------------------------------------------------------------------
 TODAY_ISO=$(date +%F)
+VERSION="${VERSION_OVERRIDE:-$CURRENT_VERSION}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)(-[BC])?$ ]] || die "版本号格式应为 x.y.z-N、x.y.z-N-B 或 x.y.z-N-C: $VERSION"
 if [[ -n "$VERSION_OVERRIDE" ]]; then
-    VERSION="$VERSION_OVERRIDE"
-    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "版本号格式应为 x.y.z-N: $VERSION"
     [[ "${VERSION%%-*}" == "$CORE_VERSION" ]] || die "指定版本 $VERSION 与内核 $HERMES_VERSION 不一致"
 elif [[ "$BUMP" == 1 ]]; then
-    [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "版本号格式应为 x.y.z-N: $CURRENT_VERSION"
-    SUFFIX="${CURRENT_VERSION##*-}"
-    SERIAL=$(printf '%0*d' "${#SUFFIX}" $(( 10#$SUFFIX + 1 )))
-    VERSION="$CORE_VERSION-$SERIAL"
-else
-    VERSION="$CURRENT_VERSION"
+    SERIAL="${BASH_REMATCH[1]}"
+    SUFFIX="${BASH_REMATCH[2]:-}"
+    SERIAL=$(printf '%0*d' "${#SERIAL}" $(( 10#$SERIAL + 1 )))
+    VERSION="$CORE_VERSION-$SERIAL$SUFFIX"
 fi
 info "本次版本: $VERSION"
-FPK_NAME=$(fpk_name)
+FULL_FPK_NAME=$(fpk_name full)
+UPGRADE_FPK_NAME=$(fpk_name upgrade)
 if [[ "$CHECK_ONLY" != 1 ]]; then
-    [[ ! -e "$DIST_DIR/$FPK_NAME" && ! -e "$DIST_DIR/$FPK_NAME.sha256" ]] || die "安装包已存在，不覆盖旧包：$FPK_NAME"
+    for name in "$FULL_FPK_NAME" "$UPGRADE_FPK_NAME"; do
+        for target in "$DIST_DIR/$name" "$DIST_DIR/$name.sha256"; do
+            [[ ! -e "$target" && ! -L "$target" ]] || die "安装包或校验文件已存在，不覆盖：$target"
+        done
+    done
 fi
 
 # -----------------------------------------------------------------------------
@@ -377,7 +387,17 @@ for f in "$ROOT/cmd/install_init" "$ROOT/cmd/upgrade_init"; do
         ! grep -qF -- "$token" "$f" || die "$f 含禁止写法: $token"
     done
 done
-info "cmd/* 与 install-runtime.sh 语法检查通过；install_init/upgrade_init 一致且无禁止写法"
+python3 -B - "$ROOT" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('build_fpk', root / 'scripts/build-fpk.py')
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+for name in build.MODE_HOOKS:
+    build.init_literals((root / name).read_text(encoding='utf-8'), 'full')
+PY
+info "cmd/* 与 install-runtime.sh 语法检查通过；两个 init 一致，init 与回调的包型/门槛字面量已确认"
 
 # -----------------------------------------------------------------------------
 step "6. 写入版本号"
@@ -385,7 +405,8 @@ step "6. 写入版本号"
 if [[ "$VERSION" != "$CURRENT_VERSION" ]]; then
     sed -i "s/^version[[:space:]]*=.*/version               = $VERSION/" "$ROOT/manifest"
 fi
-SERIAL_OUT="${VERSION##*-}"
+SERIAL_OUT="${VERSION%-[BC]}"
+SERIAL_OUT="${SERIAL_OUT##*-}"
 [[ "$SERIAL_OUT" =~ ^[0-9]+$ ]] || SERIAL_OUT=0
 # 构建时间保留用于与旧日期编号及 GitHub Release 比较新旧。
 printf 'APP_VERSION=%s\nAPP_BUILD_DATE=%s\nAPP_BUILD_SERIAL=%s\nAPP_BUILD_TIME=%s\n' "$VERSION" "$TODAY_ISO" "$SERIAL_OUT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -408,13 +429,13 @@ fi
 # -----------------------------------------------------------------------------
 step "7. 组装打包目录"
 # -----------------------------------------------------------------------------
-STAGE="$WORK/stage"
+STAGE="$WORK/common"
 mkdir -p -- "$STAGE/app/config" "$STAGE/config"
 copy_dir() {
     [[ -d "$1" ]] || die "缺少目录: $1"
     mkdir -p -- "$2"
     tar -C "$1" --exclude=node_modules --exclude=__pycache__ --exclude=.pytest_cache --exclude='*.pyc' \
-        --exclude='*.test.js' --exclude='*.test.mjs' --exclude='*.test.py' --exclude='test_*.py' --exclude='tests' --exclude='*.bak' \
+        --exclude='*.test.*' --exclude='*.spec.*' --exclude='test_*.py' --exclude='tests' --exclude='*.bak' --exclude='.tmp' \
         --exclude='kernel-bootstrap-fixture.py' --exclude='*.new' --exclude='*.orig' --exclude='.DS_Store' \
         --exclude=.git --exclude=.env --exclude='.env.*' --exclude='.venv' --exclude='venv' --exclude='*.log' \
         -cf - . | tar -C "$2" -xf -
@@ -440,7 +461,15 @@ stage = Path(sys.argv[2])
 for name, path in build.walk_files(stage):
     path.chmod(0o755 if build.executable(name, path) else 0o644)
 PY
-mv -- "$SRC" "$STAGE/app/hermes-src"
+# 核心源码不再以零散文件进包：打成单个归档，设备上需要时才解开。
+python3 -B - "$ROOT" "$SRC" "$STAGE/app/hermes-kernel" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('build_fpk', Path(sys.argv[1]) / 'scripts/build-fpk.py')
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+build.pack_source(Path(sys.argv[2]), Path(sys.argv[3]))
+PY
 mv -- "$WORK/tui/tui" "$STAGE/app/tui"
 
 # 在线安装版不放 python/uv/wheels。若本地 config/bootstrap 下残留这些目录，也不能带进包里。
@@ -453,9 +482,8 @@ chmod 755 -- "$STAGE"/cmd/* "$STAGE"/app/bin/*
 grep -qx "APP_VERSION=$VERSION" "$BOOT/app-version.env" || die "打包目录内 app-version.env 版本不符"
 
 # -----------------------------------------------------------------------------
-step "8. fnpack build 并输出到 dist/"
+step "8. 从共用载荷组装完整版与仅应用升级包"
 # -----------------------------------------------------------------------------
-mkdir -p -- "$DIST_DIR"
 mv -- "$WORK/private-lib" "$STAGE/app/lib"
 # 包里带两种架构的私有 ELF，platform 固定写 all（fnOS 合法值 x86 / arm / all）。
 for m in "$STAGE/manifest" "$STAGE/app/manifest"; do
@@ -466,34 +494,77 @@ find "$STAGE" -type d -exec chmod 755 {} +
 if [[ -n "$(find "$STAGE" -perm /022 -print -quit)" ]]; then
     die "临时打包文件系统未保留 Unix 权限；请将 TMPDIR 指向 Linux 文件系统"
 fi
-info "打包目录大小: $(du -sh -- "$STAGE" | cut -f1)（platform=all，lib/x64 + lib/arm64）"
-OUT="$WORK/out"
-mkdir -p -- "$OUT"
-(cd -- "$OUT" && "$FNPACK" build --directory "$STAGE") || die "fnpack 构建失败"
-RAW_FPK=$(find "$OUT" -maxdepth 1 -name '*.fpk' -print -quit)
-[[ -n "$RAW_FPK" ]] || die "fnpack 没有生成 .fpk"
-python3 -B - "$ROOT" "$RAW_FPK" "$STAGE" "$WORK" <<'PY'
+python3 -B - "$ROOT" "$STAGE" "$WORK" <<'PY'
 import importlib.util, json, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location('build_fpk', Path(sys.argv[1]) / 'scripts/build-fpk.py')
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
-print(json.dumps(build.verify_fpk(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), stage_modes=True)))
+work = Path(sys.argv[3])
+report = build.assemble_variants(Path(sys.argv[2]), work / 'stage-full', work / 'stage-upgrade')
+build.write_json(work / 'pair-report.json', report)
+for mode in build.PACKAGE_MODES:
+    build.write_json(work / ('stage-' + mode + '-before.json'),
+                     build.stage_snapshot(work / ('stage-' + mode)))
+print(json.dumps(report))
 PY
-[[ ! -e "$DIST_DIR/$FPK_NAME" && ! -e "$DIST_DIR/$FPK_NAME.sha256" ]] || die "安装包或 SHA256 文件已存在，不覆盖：$FPK_NAME"
-ln -T -- "$RAW_FPK" "$DIST_DIR/$FPK_NAME" 2>/dev/null || {
-    python3 -B - "$RAW_FPK" "$DIST_DIR/$FPK_NAME" <<'PY'
-import shutil, sys
-with open(sys.argv[1], 'rb') as source, open(sys.argv[2], 'xb') as target:
-    shutil.copyfileobj(source, target)
-PY
-}
-FPK_SHA=$(sha256_of "$DIST_DIR/$FPK_NAME")
-( set -o noclobber; printf '%s  %s\n' "$FPK_SHA" "$FPK_NAME" > "$DIST_DIR/$FPK_NAME.sha256" )
 
-echo
+step "9. fnpack 独立构建并验证两包（全部成功后才发布 dist）"
+for mode in full upgrade; do
+    STAGE="$WORK/stage-$mode"
+    OUT="$WORK/out-$mode"
+    mkdir -p -- "$OUT"
+    info "$mode 打包目录大小: $(du -sh -- "$STAGE" | cut -f1)（platform=all，TUI + lib/x64 + lib/arm64）"
+    (cd -- "$OUT" && "$FNPACK" build --directory "$STAGE") || die "fnpack $mode 构建失败"
+    python3 -B - "$ROOT" "$STAGE" "$OUT" "$mode" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('build_fpk', Path(sys.argv[1]) / 'scripts/build-fpk.py')
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+stage, out, mode = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+if build.stage_snapshot(stage) != build.read_json(stage.parent / ('stage-' + mode + '-before.json')):
+    raise SystemExit('fnpack modified the verified stage: ' + mode)
+candidates = list(out.glob('*.fpk'))
+if len(candidates) != 1:
+    raise SystemExit(f'fnpack {mode} must produce exactly one FPK')
+report = build.verify_fpk(candidates[0], stage, out, stage_modes=True, package_mode=mode)
+build.require_verification(report, mode)
+build.write_json(out / 'verification.json', {'raw_fpk': str(candidates[0]), 'verification': report})
+PY
+done
+
+python3 -B - "$ROOT" "$WORK" "$DIST_DIR" "$VERSION" <<'PY'
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('build_fpk', Path(sys.argv[1]) / 'scripts/build-fpk.py')
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+work = Path(sys.argv[2])
+# 发布前复核 stage 差异和实际两包，不能把不完整/伪成功回执当成成功。
+pair = build.verify_stage_pair(work / 'stage-full', work / 'stage-upgrade')
+packages, reports = {}, {}
+for mode in build.PACKAGE_MODES:
+    stage = work / ('stage-' + mode)
+    if build.stage_snapshot(stage) != build.read_json(work / ('stage-' + mode + '-before.json')):
+        raise SystemExit('fnpack modified the verified stage: ' + mode)
+    out = work / ('out-' + mode)
+    saved = build.read_json(out / 'verification.json')
+    packages[mode] = Path(saved['raw_fpk'])
+    reports[mode] = build.verify_fpk(packages[mode], work / ('stage-' + mode), out,
+                                     stage_modes=True, package_mode=mode)
+    build.require_verification(reports[mode], mode)
+    if saved['verification'] != reports[mode]:
+        raise SystemExit('Production verification receipt changed: ' + mode)
+result = build.publish_verified_pair(Path(sys.argv[3]), packages, reports, pair, sys.argv[4])
+print(json.dumps({'status': 'built', 'version': sys.argv[4], **pair, 'packages': result}))
+PY
+
+printf '\n'
 info "=========================================="
-info "  构建完成（版本 $VERSION，下次打包自动 +1）"
-info "  文件:   $DIST_DIR/$FPK_NAME（platform=all，$(du -h -- "$DIST_DIR/$FPK_NAME" | cut -f1)）"
-info "  SHA256: $FPK_SHA"
+info "  双包构建完成（版本 $VERSION，下次打包自动 +1）"
+for name in "$FULL_FPK_NAME" "$UPGRADE_FPK_NAME"; do
+    info "  文件: $DIST_DIR/$name（platform=all，$(du -h -- "$DIST_DIR/$name" | cut -f1)）"
+    info "  SHA256: $(sha256_of "$DIST_DIR/$name")"
+done
 info "=========================================="

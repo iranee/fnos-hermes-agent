@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import copy
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -38,11 +39,23 @@ MAX_UNPACKED = 8 * 1024**3
 MAX_MEMBERS = 150000
 PRODUCTION = ("manifest", "ICON.PNG", "ICON_256.PNG", "LICENSE", "cmd", "wizard",
               "config/privilege", "config/resource", "config/bootstrap", "config/prompts",
-              "app/bin", "app/ui", "app/server")
+              "app/bin", "app/ui", "app/server", "app/tui", "app/lib")
+MIN_FULL_VERSION = "0.0.0"
+PACKAGE_MODES = ("full", "upgrade")
+PACKAGE_MARKER = "app/config/bootstrap/package-mode.env"
+# 完整包里的核心源码只放一个归档和一份说明，NAS 上需要时才解开（见 package-kernel.py 的 stage）。
+SOURCE_PAYLOAD = "app/hermes-kernel"
+SOURCE_ARCHIVE = "hermes-src.tar.gz"
+SOURCE_NOTE = "archive.json"
+SOURCE_OWNER = "fnos-hermes-source-archive-v1"
+INIT_HOOKS = ("cmd/install_init", "cmd/upgrade_init")
+# 回调按包型选择“复用内核”或“包内源码安装”，必须和 init 一起盖章。
+MODE_HOOKS = (*INIT_HOOKS, "cmd/install_callback", "cmd/upgrade_callback")
+GPL3_SHA256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 MAINTENANCE = ("scripts/prepare-runtime.py", "scripts/build-fpk.py",
                "scripts/export-project.py", "scripts/update-hermes.py")
 CACHE = {".git", ".hermes", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
-         ".ruff_cache", ".cache", "cache", ".venv", "venv", "dist", "delivery"}
+         ".ruff_cache", ".cache", "cache", ".venv", "venv", "dist", "delivery", ".tmp"}
 
 
 def load_script(name: str):
@@ -126,6 +139,11 @@ def inventory(root: Path) -> dict[str, str]:
     return {name: file_sha(path) for name, path in walk_files(root)}
 
 
+def stage_snapshot(root: Path) -> dict:
+    return {name: {"sha256": file_sha(path), "mode": path.stat().st_mode & 0o7777}
+            for name, path in walk_files(root)}
+
+
 def json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -178,7 +196,7 @@ def validate_pins(root: Path) -> dict:
     if manifest.get("appname") != "hermes-agent":
         raise Error("Expected manifest appname=hermes-agent")
     app_version = manifest.get("version", "")
-    if not re.fullmatch(r"\d+\.\d+\.\d+-\d+", app_version) or version.get("APP_VERSION") != app_version:
+    if not re.fullmatch(r"\d+\.\d+\.\d+-\d+(?:-[BC])?", app_version) or version.get("APP_VERSION") != app_version:
         raise Error("manifest and app-version.env must carry the same x.y.z-N version")
     if (core.get("HERMES_VERSION") != prepare.TAG or core.get("HERMES_COMMIT") != prepare.COMMIT
             or prepare.TAG != "v" + app_version.split("-")[0]):
@@ -272,12 +290,14 @@ def project_test(name: str) -> bool:
     return (any(p.lower() in {"test", "tests", "__tests__", "fixtures", "test-fixtures"} for p in parts)
             or any(parts[i] == "scripts" and parts[i + 1].lower().startswith("test")
                    for i in range(len(parts) - 1))
-            or leaf.startswith(("test_", "test-")) or ".test." in leaf or ".spec." in leaf)
+            or leaf.startswith(("test_", "test-")) or ".test." in leaf or ".spec." in leaf
+            or leaf == "kernel-bootstrap-fixture.py")
 
 
 def excluded_project(name: str) -> bool:
     parts = PurePosixPath(name).parts
-    return (any(p.lower() in CACHE for p in parts)
+    return (any(p.lower() in CACHE and not (i == 2 and parts[:3] == ("app", "tui", "dist"))
+                for i, p in enumerate(parts))
             or any(p == ".env" or p.startswith(".env.") for p in parts)
             or parts[-1].lower().endswith((".pyc", ".pyo", ".fpk", ".log", ".tmp"))
             or name == "app/hermes-web-dist" or name.startswith("app/hermes-web-dist/")
@@ -289,6 +309,8 @@ def selected_files(root: Path, selections):
         source = root / selection
         no_links(source)
         if not source.exists():
+            if selection in {"app/tui", "app/lib"}:
+                continue  # CLI 可从已校验的 runtime/ 缓存组装；最终 stage 仍强制要求。
             raise Error(f"Missing production input: {selection}")
         entries = walk_files(source) if source.is_dir() else [("", source)]
         for relative, path in entries:
@@ -320,6 +342,215 @@ def copy_file(source: Path, target: Path, name: str) -> None:
         raise Error(f"Input changed during copy: {name}")
 
 
+def package_name(version: str, mode: str) -> str:
+    if mode not in PACKAGE_MODES or not re.fullmatch(r"\d+\.\d+\.\d+-\d+(?:-[BC])?", version):
+        raise Error("Invalid package mode/version")
+    return f"fnos-hermes-agent_v{version}{'_upgrade' if mode == 'upgrade' else ''}_all.fpk"
+
+
+def init_literals(text: str, mode: str) -> str:
+    if mode not in PACKAGE_MODES:
+        raise Error("Invalid package mode")
+    # 包型必须为新包自身的字面量，且在任何业务命令、source 或日志代码前。
+    header = (f"#!/bin/bash\nreadonly FNOS_PACKAGE_MODE={mode}\n"
+              f"readonly FNOS_MIN_FULL_VERSION={MIN_FULL_VERSION}\n")
+    if (not text.startswith(header)
+            or len(re.findall(r"(?m)^readonly FNOS_PACKAGE_MODE=", text)) != 1
+            or len(re.findall(r"(?m)^readonly FNOS_MIN_FULL_VERSION=", text)) != 1):
+        raise Error("Init must begin with exactly one controlled package mode/minimum literal")
+    return header
+
+
+def stamp_package(stage: Path, mode: str) -> None:
+    originals = [(stage / name).read_text(encoding="utf-8") for name in INIT_HOOKS]
+    if originals[0] != originals[1]:
+        raise Error("install_init and upgrade_init must be identical")
+    old_header = init_literals(originals[0], "full")
+    new_header = old_header.replace("FNOS_PACKAGE_MODE=full", f"FNOS_PACKAGE_MODE={mode}")
+    for name in MODE_HOOKS:
+        text = (stage / name).read_text(encoding="utf-8")
+        init_literals(text, "full")
+        (stage / name).write_text(new_header + text[len(old_header):], encoding="utf-8", newline="\n")
+    marker = stage / PACKAGE_MARKER
+    marker.write_text(f"PACKAGE_MODE={mode}\nMIN_FULL_VERSION={MIN_FULL_VERSION}\n",
+                      encoding="ascii", newline="\n")
+    marker.chmod(0o644)
+
+
+def validate_package_mode(stage: Path, expected_mode: str | None = None) -> str:
+    values = read_assignments(stage / PACKAGE_MARKER)
+    mode = values.get("PACKAGE_MODE")
+    if (mode not in PACKAGE_MODES or values != {"PACKAGE_MODE": mode, "MIN_FULL_VERSION": MIN_FULL_VERSION}
+            or expected_mode is not None and mode != expected_mode):
+        raise Error("Package mode/minimum marker mismatch")
+    texts = [(stage / name).read_text(encoding="utf-8") for name in INIT_HOOKS]
+    if texts[0] != texts[1]:
+        raise Error("install_init and upgrade_init must be identical")
+    for name in MODE_HOOKS:
+        init_literals((stage / name).read_text(encoding="utf-8"), mode)
+    return mode
+
+
+def verify_stage_pair(full: Path, upgrade: Path) -> dict:
+    validate_stage(full, "full")
+    validate_stage(upgrade, "upgrade")
+    a, b = inventory(full), inventory(upgrade)
+    source = {name for name in a if name.startswith(SOURCE_PAYLOAD + "/")}
+    markers = {PACKAGE_MARKER, *MODE_HOOKS}
+    if not source or set(a) - set(b) != source or set(b) - set(a):
+        raise Error("Package pair must differ only by hermes-src and controlled markers")
+    changed = {name for name in b if a[name] != b[name]}
+    if changed != markers:
+        raise Error("Unexpected package pair content difference: " + repr(sorted(changed ^ markers)))
+    for name in MODE_HOOKS:
+        full_text = (full / name).read_text(encoding="utf-8")
+        upgrade_text = (upgrade / name).read_text(encoding="utf-8")
+        if full_text.replace("readonly FNOS_PACKAGE_MODE=full\n", "readonly FNOS_PACKAGE_MODE=upgrade\n", 1) != upgrade_text:
+            raise Error("Hook business logic differs between packages: " + name)
+    for name in b:
+        if (full / name).stat().st_mode & 0o7777 != (upgrade / name).stat().st_mode & 0o7777:
+            raise Error("Package pair Unix permissions differ: " + name)
+    return {"stage_pair_verified": True, "excluded_source_files": len(source), "tui_preserved": True}
+
+
+def assemble_variants(common: Path, full: Path, upgrade: Path) -> dict:
+    # 在创建两个 stage 前验证变量，缺变量时绝不静默插入/漏标。
+    texts = [(common / name).read_text(encoding="utf-8") for name in INIT_HOOKS]
+    if texts[0] != texts[1]:
+        raise Error("install_init and upgrade_init must be identical")
+    for name in MODE_HOOKS:
+        init_literals((common / name).read_text(encoding="utf-8"), "full")
+    inventory(common)  # 拒绝链接/特殊文件。
+    shutil.copytree(common, full)
+    shutil.copytree(common, upgrade, ignore=lambda directory, names:
+                    ["hermes-kernel"] if Path(directory) == common / "app" and "hermes-kernel" in names else [])
+    stamp_package(full, "full")
+    stamp_package(upgrade, "upgrade")
+    return verify_stage_pair(full, upgrade)
+
+
+def prepare_auxiliary(root: Path, stage: Path) -> None:
+    """CLI 仅复用本地缓存，不下载资产；build.sh 已组装的 stage 无需此步骤。"""
+    cache = root / "runtime"
+    if not (stage / "app/tui").exists():
+        pin = read_assignments(cache / "hermes-version.env")
+        if pin.get("HERMES_VERSION") != prepare.TAG or pin.get("HERMES_COMMIT") != prepare.COMMIT:
+            raise Error("TUI cache core pin mismatch")
+        name, digest = pin.get("HERMES_TUI_ARCHIVE", ""), pin.get("HERMES_TUI_SHA256", "")
+        if (not re.fullmatch(r"tui/hermes-tui-v\d+\.\d+\.\d+-[A-Za-z0-9]+\.tar\.gz", name)
+                or not name.startswith("tui/hermes-tui-" + prepare.TAG + "-")):
+            raise Error("Invalid TUI cache archive name")
+        archive_path = cache / name
+        if sha(archive_path) != digest or (Path(str(archive_path) + ".sha256")).read_text().split()[0] != digest:
+            raise Error("TUI cache SHA256 mismatch")
+        with tarfile.open(archive_path) as archive:
+            entries = archive_index(archive)
+            if not entries or any(n != "tui" and not n.startswith("tui/") for n in entries):
+                raise Error("Invalid TUI archive entry")
+            for name, member in entries.items():
+                dest = stage / "app" / name
+                if member.isdir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.extractfile(member) as src, dest.open("xb") as out:
+                        shutil.copyfileobj(src, out)
+                    dest.chmod(0o755 if executable("app/" + name, dest) else 0o644)
+    if not (stage / "app/lib").exists():
+        pins = (
+            ("amd64", "x64", "x86_64-linux-gnu", "fbd4e154a6b444229ea002cc209df099209c0adc09102e5fd21239a3d2b55e2d", 9376,
+             "1896a2aacf4ad681ff5eacc24a5b0ca4d5d9c9b9c9e4b6de5197bc1e116ea619", 37596),
+            ("arm64", "arm64", "aarch64-linux-gnu", "1693aa13ce2b30d061a519fc28b77b9bab8c8e45804ced5969d99821e1bc2159", 9568,
+             "674cf6cba6d432bd200c45fe866c1652c7a53523cc2e7a613e05bc4abf7b5440", 37624))
+        with tempfile.TemporaryDirectory(prefix="fnos-private-lib-") as tmp:
+            work = Path(tmp)
+            licenses = stage / "app/lib/licenses/libatomic1"
+            licenses.mkdir(parents=True)
+            origins = []
+            for arch, sub, triplet, lib_sha, lib_size, gcc_sha, gcc_size in pins:
+                for package, digest, size in (("libatomic1", lib_sha, lib_size), ("gcc-12-base", gcc_sha, gcc_size)):
+                    name = f"{package}_12.2.0-14+deb12u1_{arch}.deb"
+                    source = cache / name
+                    if sha(source) != digest or source.stat().st_size != size:
+                        raise Error("Private library cache SHA256/size mismatch: " + name)
+                    subprocess.check_call(["dpkg-deb", "--extract", str(source), str(work / (package + arch))],
+                                          stdout=subprocess.DEVNULL)
+                    origins.append(f"{package} 12.2.0-14+deb12u1 {arch}\nhttps://deb.debian.org/debian/pool/main/g/gcc-12/{name}\nSHA256: {digest}\n")
+                library = work / ("libatomic1" + arch) / "usr/lib" / triplet / "libatomic.so.1.2.0"
+                copy_file(library, stage / "app/lib" / sub / "libatomic.so.1", "app/lib/" + sub + "/libatomic.so.1")
+                copyright = work / ("gcc-12-base" + arch) / "usr/share/doc/gcc-12-base/copyright"
+                if (licenses / "copyright").exists() and (licenses / "copyright").read_bytes() != copyright.read_bytes():
+                    raise Error("Private library copyright differs across architectures")
+                copy_file(copyright, licenses / "copyright", "app/lib/licenses/libatomic1/copyright")
+            copy_file(root / "config/licenses/GPL-3.0.txt", licenses / "GPL-3.0.txt", "app/lib/licenses/libatomic1/GPL-3.0.txt")
+            (licenses / "origin.txt").write_text("".join(origins), encoding="ascii")
+
+
+def pack_source(tree: Path, target: Path) -> dict:
+    """把已校验的源码树打成 target 下的单个归档和说明；归档内容逐文件对回执后才算数。"""
+    receipt = verify_runtime(tree)
+    tree, target = absolute(tree), disk(target)
+    target.mkdir(parents=True)
+    packed_path = target / SOURCE_ARCHIVE
+    made = set()
+    with packed_path.open("xb") as raw, \
+            gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=6, mtime=0) as packed, \
+            tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        def directory(name: str) -> None:
+            if name not in made:
+                made.add(name)
+                member = tarfile.TarInfo(name)
+                member.type, member.mode = tarfile.DIRTYPE, 0o755
+                archive.addfile(member)
+
+        directory("hermes-src")
+        for name, path in walk_files(tree):
+            parts = PurePosixPath(name).parts
+            for depth in range(1, len(parts)):
+                directory("hermes-src/" + "/".join(parts[:depth]))
+            info = path.stat()
+            member = tarfile.TarInfo("hermes-src/" + name)
+            member.size = info.st_size
+            # Windows 没有可靠的执行位，按脚本头判断；其余平台沿用源码树自身的执行位。
+            runnable = executable("hermes-src/" + name, path) if os.name == "nt" else info.st_mode & 0o111
+            member.mode = 0o755 if runnable else 0o644
+            with path.open("rb") as stream:
+                archive.addfile(member, stream)
+    with tarfile.open(packed_path, "r:gz") as archive:
+        packed_files = {}
+        for name, member in archive_index(archive).items():
+            if member.isfile():
+                with archive.extractfile(member) as stream:
+                    packed_files[name[len("hermes-src/"):]] = hashlib.file_digest(stream, "sha256").hexdigest()
+    receipt_sha = packed_files.pop(prepare.RECEIPT, None)
+    if packed_files != receipt["files"] or receipt_sha != file_sha(tree / prepare.RECEIPT):
+        raise Error("Runtime changed during staging")
+    write_json(target / SOURCE_NOTE, {
+        "schema": 1, "owner": SOURCE_OWNER, "archive": SOURCE_ARCHIVE, "sha256": file_sha(packed_path),
+        "size": packed_path.stat().st_size, "commit": receipt["commit"], "tag": receipt["tag"],
+        "receipt_sha256": receipt_sha})
+    packed_path.chmod(0o644)
+    (target / SOURCE_NOTE).chmod(0o644)
+    target.chmod(0o755)
+    return receipt
+
+
+def verify_source_payload(stage: Path) -> dict:
+    payload = stage / SOURCE_PAYLOAD
+    note = read_json(payload / SOURCE_NOTE)
+    packed_path = payload / SOURCE_ARCHIVE
+    if (not isinstance(note, dict)
+            or set(note) != {"schema", "owner", "archive", "sha256", "size", "commit", "tag", "receipt_sha256"}
+            or note["schema"] != 1 or note["owner"] != SOURCE_OWNER or note["archive"] != SOURCE_ARCHIVE
+            or note["commit"] != prepare.COMMIT or note["tag"] != prepare.TAG
+            or not isinstance(note["receipt_sha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", note["receipt_sha256"])
+            or not disk(packed_path).is_file() or note["size"] != disk(packed_path).stat().st_size
+            or note["sha256"] != sha(packed_path)):
+        raise Error("Packaged source archive does not match its description")
+    return note
+
+
 def make_stage(root: Path, runtime: Path, stage: Path) -> dict:
     pins = validate_pins(root)
     receipt = verify_runtime(runtime)
@@ -328,22 +559,28 @@ def make_stage(root: Path, runtime: Path, stage: Path) -> dict:
         dest = "app/" + name if name == "LICENSE" or name.startswith(("config/bootstrap/", "config/prompts/")) else name
         copy_file(path, stage / dest, dest)
     copy_file(root / "manifest", stage / "app/manifest", "app/manifest")
-    for name, path in walk_files(runtime):
-        copy_file(path, stage / "app/hermes-src" / name, "app/hermes-src/" + name)
-    if verify_runtime(stage / "app/hermes-src") != receipt:
+    if pack_source(runtime, stage / SOURCE_PAYLOAD) != receipt:
         raise Error("Runtime changed during staging")
     if validate_pins(root) != pins:
         raise Error("Pins changed during staging")
-    validate_stage(stage)
+    prepare_auxiliary(root, stage)
+    stamp_package(stage, "full")
+    validate_stage(stage, "full")
     return pins
 
 
-def validate_stage(stage: Path) -> None:
+def validate_stage(stage: Path, package_mode: str | None = None) -> None:
     validate_pins(stage / "app")
+    mode = validate_package_mode(stage, package_mode)
+    manifest = read_assignments(stage / "manifest")
+    if manifest.get("appname") != "hermes-agent" or manifest.get("platform") != "all":
+        raise Error("Both package modes require appname=hermes-agent, platform=all")
+    if os.path.lexists(disk(stage / "app/hermes-src")):
+        raise Error("Package must omit the loose app/hermes-src tree; source ships as one archive")
+    if mode == "upgrade" and os.path.lexists(disk(stage / SOURCE_PAYLOAD)):
+        raise Error("Upgrade package must omit the entire app/hermes-kernel source payload")
     files = inventory(stage)
     for name in files:
-        if name.startswith("app/hermes-src/"):
-            continue  # 官方源码（含其测试）必须逐字节保持原样。
         if excluded_project(name) or project_test(name):
             raise Error(f"Forbidden project payload: {name}")
         if name.startswith("config/") and name not in {"config/privilege", "config/resource"}:
@@ -356,11 +593,34 @@ def validate_stage(stage: Path) -> None:
                 "config/privilege", "config/resource", "app/config/prompts/AGENTS.md",
                 "app/config/prompts/SOUL.md", "app/config/bootstrap/install-runtime.sh",
                 "app/config/bootstrap/app-version.env", "app/config/bootstrap/hermes-version.env",
-                "app/hermes-src/LICENSE", "app/hermes-src/" + prepare.RECEIPT,
-                "app/hermes-src/apps/desktop/dist-webapp/index.html",
-                "app/hermes-src/hermes_cli/web_dist/index.html"}
+                PACKAGE_MARKER, *MODE_HOOKS, "ICON.PNG", "ICON_256.PNG",
+                "app/tui/dist/entry.js", "app/tui/dist/scripts/gateway_bootstrap.py",
+                "app/lib/x64/libatomic.so.1", "app/lib/arm64/libatomic.so.1",
+                "app/lib/licenses/libatomic1/GPL-3.0.txt",
+                "app/lib/licenses/libatomic1/copyright", "app/lib/licenses/libatomic1/origin.txt"}
+    payload = {SOURCE_PAYLOAD + "/" + SOURCE_ARCHIVE, SOURCE_PAYLOAD + "/" + SOURCE_NOTE}
+    if mode == "full":
+        required.update(payload)
     if not required.issubset(files):
         raise Error("Stage missing required files: " + ", ".join(sorted(required - files.keys())))
+    if mode == "full":
+        if {name for name in files if name.startswith(SOURCE_PAYLOAD + "/")} != payload:
+            raise Error("Packaged source payload may contain only the archive and its description")
+        # 归档内容在 pack_source 里已逐文件对过回执；这里确认归档没有再被改动。
+        verify_source_payload(stage)
+    if files["app/lib/licenses/libatomic1/GPL-3.0.txt"] != GPL3_SHA256:
+        raise Error("Private library GPL-3.0 license checksum mismatch")
+    copyright = (stage / "app/lib/licenses/libatomic1/copyright").read_text(encoding="utf-8")
+    if "GCC RUNTIME LIBRARY EXCEPTION" not in copyright or "Version 3.1, 31 March 2009" not in copyright:
+        raise Error("Private library copyright/runtime exception missing")
+    origin = (stage / "app/lib/licenses/libatomic1/origin.txt").read_text(encoding="utf-8")
+    if "amd64" not in origin or "arm64" not in origin or "SHA256:" not in origin:
+        raise Error("Private library origin evidence incomplete")
+    for arch, machine in (("x64", b"\x3e\x00"), ("arm64", b"\xb7\x00")):
+        with (stage / f"app/lib/{arch}/libatomic.so.1").open("rb") as stream:
+            header = stream.read(20)
+        if header[:7] != bytes.fromhex("7f454c46020101") or header[16:20] != b"\x03\x00" + machine:
+            raise Error("Private library Linux ELF architecture mismatch: " + arch)
     if files["manifest"] != files["app/manifest"]:
         raise Error("Deployed manifest differs from package manifest")
     boot = (stage / "cmd/main").read_text(encoding="utf-8")
@@ -370,7 +630,11 @@ def validate_stage(stage: Path) -> None:
     for name in files:
         if name.startswith("app/server/") and "/vendor/" not in name and name.endswith((".js", ".mjs")):
             text = (stage / name).read_text(encoding="utf-8")
-            for relative in re.findall(r'(?:from\s*|import\s*\(?\s*)["\'](\.[^"\']+)["\']', text):
+            # 只认语句级导入；字符串字面量里的 from"./x.js"（前端产物补丁模式）不是导入。
+            for relative in re.findall(
+                    r'(?m)^\s*(?:(?:import|export)\b[^\'";]*?\bfrom\s*|import\s*)["\'](\.[^"\']+)["\']'
+                    r'|\bimport\s*\(\s*["\'](\.[^"\']+)["\']\s*\)', text):
+                relative = relative[0] or relative[1]
                 target = (stage / name).parent / relative
                 if not target.is_file() or not target.resolve().is_relative_to(stage.resolve()):
                     raise Error(f"Unpackaged relative import in {name}: {relative}")
@@ -551,10 +815,14 @@ def compare_archive(archive, entries, expected, check_modes=False, exceptions=()
         raise Error("Archive directory Unix mode mismatch")
 
 
-def verify_fpk(fpk: Path, stage: Path, scratch: Path, check_modes: bool = True, stage_modes: bool = False) -> dict:
+def verify_fpk(fpk: Path, stage: Path, scratch: Path, check_modes: bool = True,
+               stage_modes: bool = False, package_mode: str | None = None) -> dict:
+    validate_stage(stage, package_mode)
+    mode = validate_package_mode(stage, package_mode)
     outer_expected, payload_expected = expected_archives(stage)
     original_manifest = read_assignments(stage / "manifest")
     outer_expected.pop("manifest")
+    verified_sha256 = sha(fpk)
     with tarfile.open(disk(fpk), "r:*") as archive:
         entries = archive_index(archive)
         compare_archive(archive, entries, outer_expected, check_modes, ("manifest", "app.tgz"), stage_modes=stage_modes)
@@ -578,8 +846,14 @@ def verify_fpk(fpk: Path, stage: Path, scratch: Path, check_modes: bool = True, 
             raise Error("FPK manifest payload checksum mismatch")
         with tarfile.open(payload, "r:*") as inner:
             compare_archive(inner, archive_index(inner), payload_expected, check_modes, stage_modes=stage_modes)
-    return {"payload_files": len(payload_expected), "payload_md5": checksum,
-            "unix_modes_verified": check_modes, "runtime_bytes_verified": True}
+    if sha(fpk) != verified_sha256:
+        raise Error("FPK changed during verification")
+    return {"package_mode": mode, "min_full_version": MIN_FULL_VERSION,
+            "fpk_sha256": verified_sha256,
+            "payload_files": len(payload_expected), "payload_md5": checksum,
+            "unix_modes_verified": check_modes, "runtime_bytes_verified": mode == "full",
+            "payload_bytes_verified": True, "source_present": mode == "full",
+            "tui_verified": True, "licenses_verified": True}
 
 
 def write_tar_entry(out, member, stream=None, mode=0o644):
@@ -635,6 +909,87 @@ def normalize_fpk(raw: Path, target: Path, stage: Path, scratch: Path) -> dict:
     return verify_fpk(target, stage, scratch)
 
 
+def require_verification(report: dict, mode: str) -> None:
+    if (not isinstance(report, dict) or report.get("package_mode") != mode
+            or report.get("min_full_version") != MIN_FULL_VERSION
+            or type(report.get("payload_files")) is not int or report["payload_files"] <= 0
+            or not isinstance(report.get("payload_md5"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", report["payload_md5"])
+            or not isinstance(report.get("fpk_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", report["fpk_sha256"])
+            or any(report.get(key) is not True for key in
+                   ("unix_modes_verified", "payload_bytes_verified", "tui_verified", "licenses_verified"))
+            or report.get("runtime_bytes_verified") is not (mode == "full")
+            or report.get("source_present") is not (mode == "full")):
+        raise Error("Incomplete/invalid production FPK verification receipt: " + mode)
+
+
+def publish_verified_pair(dist: Path, packages: dict, reports: dict, pair_report: dict, version: str) -> dict:
+    """双包全部校验后才落盘；独占链接拒绝覆盖，失败撤回本事务自己的文件。"""
+    if (set(packages) != set(PACKAGE_MODES) or set(reports) != set(PACKAGE_MODES)
+            or pair_report.get("stage_pair_verified") is not True
+            or pair_report.get("tui_preserved") is not True
+            or type(pair_report.get("excluded_source_files")) is not int
+            or pair_report["excluded_source_files"] <= 0):
+        raise Error("Missing verified full/upgrade package pair")
+    for mode in PACKAGE_MODES:
+        require_verification(reports[mode], mode)
+    if (reports['full']['payload_files'] - reports['upgrade']['payload_files'] != pair_report['excluded_source_files']
+            or reports['full']['payload_md5'] == reports['upgrade']['payload_md5']):
+        raise Error("FPK receipts disagree with verified source-only package difference")
+    dist = absolute(dist)
+    names = [package_name(version, mode) + suffix for mode in PACKAGE_MODES for suffix in ("", ".sha256")]
+    for name in names:
+        if os.path.lexists(dist / name):
+            raise Error("Refusing existing package/checksum: " + str(dist / name))
+    dist.parent.mkdir(parents=True, exist_ok=True)
+    lock = dist.parent / ("." + dist.name + ".publish.lock")
+    with lock.open("x", encoding="ascii") as handle:
+        created = []
+        made_dist = False
+        try:
+            with tempfile.TemporaryDirectory(prefix=".fnos-pair-", dir=dist.parent) as tmp:
+                pending = Path(tmp)
+                result = {}
+                for mode in PACKAGE_MODES:
+                    name = package_name(version, mode)
+                    digest = reports[mode]["fpk_sha256"]
+                    if sha(packages[mode]) != digest:
+                        raise Error("Verified FPK changed before publication: " + mode)
+                    shutil.copyfile(packages[mode], pending / name)
+                    if sha(pending / name) != digest or sha(packages[mode]) != digest:
+                        raise Error("Verified FPK changed during publication: " + mode)
+                    (pending / (name + ".sha256")).write_text(f"{digest}  {name}\n", encoding="ascii")
+                    result[mode] = {"fpk": str(dist / name), "sha256": digest, "verification": reports[mode]}
+                # 在四个文件全部准备完毕后重新检查所有目标；不吞掉同名文件/悬空链接。
+                for name in names:
+                    if os.path.lexists(dist / name):
+                        raise Error("Refusing existing package/checksum: " + str(dist / name))
+                if not dist.exists():
+                    dist.mkdir()
+                    made_dist = True
+                no_links(dist)
+                for name in names:
+                    source, target = pending / name, dist / name
+                    os.link(source, target)
+                    created.append((target, source.stat()))
+                for mode in PACKAGE_MODES:
+                    name = package_name(version, mode)
+                    if sha(dist / name) != result[mode]["sha256"]:
+                        raise Error("Published FPK SHA256 mismatch")
+                return result
+        except BaseException:
+            for target, identity in reversed(created):
+                if target.exists() and os.path.samestat(target.stat(), identity):
+                    target.unlink()
+            if made_dist and dist.exists() and not any(dist.iterdir()):
+                dist.rmdir()
+            raise
+        finally:
+            handle.close()
+            lock.unlink()
+
+
 def build(root: Path, runtime: Path, output: Path, fnpack: Path | None, stage_only=False) -> dict:
     root, runtime = absolute(root), absolute(runtime)
     output = check_output_path(output, root, runtime)
@@ -645,39 +1000,55 @@ def build(root: Path, runtime: Path, output: Path, fnpack: Path | None, stage_on
         if not fnpack.is_file():
             raise Error("--fnpack must name an existing executable file, not a PATH command")
     with output_transaction(output, BUILD_OWNER, reject_fpk=True) as (generated, scratch):
-        stage = generated / "stage" if stage_only else scratch / "stage"
-        pins = make_stage(root, runtime, stage)
-        result = {"status": "staged" if stage_only else "built", **pins, "output": str(output),
-                  "signature_verified": False, "renderer_rebuilt": False}
+        common = scratch / "common"
+        pins = make_stage(root, runtime, common)
+        stages = {"full": (generated if stage_only else scratch) / "stage",
+                  "upgrade": (generated if stage_only else scratch) / "stage-upgrade"}
+        pair = assemble_variants(common, stages["full"], stages["upgrade"])
+        result = {"status": "staged" if stage_only else "built", **pins, **pair, "output": str(output),
+                  "signature_verified": False, "renderer_rebuilt": False, "packages": {}}
+        snapshots = {mode: stage_snapshot(stage) for mode, stage in stages.items()} if not stage_only else {}
+        for mode, stage in stages.items():
+            if stage_only:
+                hashes = inventory(stage)
+                summary = generated / ("stage-files.sha256" if mode == "full" else "stage-upgrade-files.sha256")
+                summary.write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())),
+                                   encoding="utf-8", newline="\n")
+                report = {"stage": str(output / stage.name), "unix_modes_verified": False,
+                          "stage_files": len(hashes), "stage_inventory_sha256": sha(summary)}
+            else:
+                expected = snapshots[mode]
+                cwd = scratch / ("fnpack-cwd-" + mode)
+                cwd.mkdir()
+                completed = subprocess.run([str(fnpack), "build", "--directory", str(stage)], cwd=cwd,
+                                           env=isolated_env(scratch / ("home-" + mode)), capture_output=True,
+                                           text=True, encoding="utf-8", errors="replace")
+                if completed.returncode:
+                    raise Error(f"fnpack failed ({completed.returncode}, {mode}): {completed.stdout}\n{completed.stderr}")
+                candidates = list(cwd.glob("*.fpk"))
+                if len(candidates) != 1:
+                    raise Error(f"fnpack must produce exactly one FPK in isolated cwd: {completed.stdout}\n{completed.stderr}")
+                if stage_snapshot(stage) != expected:
+                    raise Error("fnpack modified the verified stage")
+                filename = package_name(pins["version"], mode)
+                verification = normalize_fpk(candidates[0], generated / filename, stage, cwd)
+                require_verification(verification, mode)
+                digest = sha(generated / filename)
+                (generated / (filename + ".sha256")).write_text(f"{digest}  {filename}\n", encoding="ascii")
+                report = {"fpk": str(output / filename), "sha256": digest, "verification": verification}
+            result["packages"][mode] = report
+        verify_stage_pair(stages["full"], stages["upgrade"])
+        if not stage_only:
+            for mode, stage in stages.items():
+                if stage_snapshot(stage) != snapshots[mode]:
+                    raise Error("fnpack modified the verified stage")
+                if sha(generated / package_name(pins["version"], mode)) != result["packages"][mode]["verification"]["fpk_sha256"]:
+                    raise Error("Verified FPK changed before publication: " + mode)
+        result.update(result["packages"]["full"])  # 保留既有 CLI 回执的完整版字段。
         if stage_only:
-            hashes = inventory(stage)
-            summary = generated / "stage-files.sha256"
-            summary.write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())),
-                               encoding="utf-8", newline="\n")
-            result.update({"stage": str(output / "stage"), "unix_modes_verified": False,
-                           "stage_files": len(hashes), "stage_inventory_sha256": sha(summary),
-                           "note": "Stage only; final FPK archive permissions still require verification."})
+            result["note"] = "Stage only; final FPK archive permissions still require verification."
         else:
-            expected = inventory(stage)
-            cwd = scratch / "fnpack-cwd"
-            cwd.mkdir()
-            completed = subprocess.run([str(fnpack), "build", "--directory", str(stage)], cwd=cwd,
-                                       env=isolated_env(scratch / "home"), capture_output=True,
-                                       text=True, encoding="utf-8", errors="replace")
-            if completed.returncode:
-                raise Error(f"fnpack failed ({completed.returncode}): {completed.stdout}\n{completed.stderr}")
-            # fnpack 失败时也可能返回 0，不能只信退出码。
-            candidates = list(cwd.glob("*.fpk"))
-            if len(candidates) != 1:
-                raise Error(f"fnpack must produce exactly one FPK in isolated cwd: {completed.stdout}\n{completed.stderr}")
-            if inventory(stage) != expected:
-                raise Error("fnpack modified the verified stage")
-            filename = f"fnos-hermes-agent_v{pins['version']}.fpk"
-            report = normalize_fpk(candidates[0], generated / filename, stage, scratch)
-            digest = sha(generated / filename)
-            (generated / (filename + ".sha256")).write_text(f"{digest}  {filename}\n", encoding="ascii")
-            result.update({"fpk": str(output / filename), "sha256": digest, "verification": report,
-                           "fnpack_sha256": sha(fnpack), "archive_modes_normalized": True})
+            result.update({"fnpack_sha256": sha(fnpack), "archive_modes_normalized": True})
         write_json(generated / "build-result.json", result)
     return result
 

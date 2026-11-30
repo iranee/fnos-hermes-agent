@@ -46,26 +46,55 @@ Hermes Agent 是专为适配飞牛 NAS（fnOS）的 AI 助手应用，通过原�
 
 ## 目录结构
 
-```
-/var/apps/hermes-agent/home/data/  # 应用数据目录（持久化，升级/重装保留）
-├── venv/                          # Python 虚拟环境
-│   └── bin/                       # Python 可执行文件（python3、hermes）
-├── bin/uv                         # 私有 uv 包管理器
-├── python/                        # uv 托管的 CPython 3.14
-├── .uv-cache/                     # uv 包缓存
-├── config.yaml                    # 主配置文件
-├── .env                           # 环境变量（API Key 等）
-├── sessions/                      # 会话历史记录
-├── skills/                        # 技能库（随版本更新）
-├── workspace/                     # 工作区文件（生成的报告、代码等）
-├── SOUL.md                        # 系统提示词（首次安装部署）
-└── AGENTS.md                      # 执行参考规则（首次安装部署）
+下面列出应用的典型目录，实际路径以本机配置和备份页显示为准。
 
+```
+/var/apps/hermes-agent/home/data/   # TRIM_PKGHOME/data：用户数据与私有运行环境
+├── config.yaml                    # 模型、通讯、WebApp 等配置
+├── .env                           # API Key、账号等敏感配置
+├── state.db                       # 对话等状态数据库
+├── sessions/                      # 会话文件
+├── memories/                      # 记忆文件
+├── skills/                        # 用户技能与随包技能
+├── cron/                          # 定时任务
+├── profiles/                      # 多套配置及各自的业务文件，按需生成
+├── workspace/                     # 工作区文件（报告、代码等）
+├── logs/                          # Hermes 网关等服务日志
+├── SOUL.md                        # 用户使用的系统提示词
+├── AGENTS.md                      # 用户使用的执行规则
+├── .backup-state/                 # 本机备份任务状态与操作锁，不纳入数据备份
+│   └── backup-job.json            # 任务状态的权威记录
+├── .state-db-backups/             # 恢复前的独立数据库副本，不纳入数据备份
+│   └── YYYY/MM/
+│       └── state-<日期时间>-<任务UUID>.db
+├── packaged-kernels/              # 完整包解开的持久源码，不纳入数据备份
+│   ├── active.json                # 当前随包源码选择
+│   └── <提交号>/
+│       ├── kernel.json            # 源码身份与校验描述
+│       └── src/                   # Hermes 源码、WebApp 与 Dashboard
+├── .hermes-src/                   # 构建更新环境后的 Git 源码，可选
+│   ├── active.json                # 当前 Git 源码选择
+│   └── <源码编号>/src/            # 独立源码与其运行工具
+├── venv/                          # Python 虚拟环境，不纳入数据备份
+│   └── bin/                       # python3、hermes 等入口
+├── python/                        # 私有 CPython 3.14，不纳入数据备份
+├── bin/uv                         # 私有 uv 包管理器，不纳入数据备份
+├── node/                          # 私有 Node（需要时安装），不纳入数据备份
+└── .uv-cache/                     # 下载缓存，不纳入数据备份
+------------------------------------------------------------------------
 /var/apps/hermes-agent/            # 应用运行目录
-├── target/                        # 程序本体（监控脚本、静态资源，升级整体替换）
-│   ├── server/monitor.js          # Monitor HTTP 服务（Node.js）
-│   ├── ui/                        # 前端静态文件
-│   └── hermes-agent.sock          # Unix socket（通信端点）
+├── target/                        # TRIM_APPDEST：程序本体，升级整体替换
+│   ├── server/                    # 引导进程、面板服务与备份等模块
+│   │   ├── boot.js                # 面板 Unix socket 的入口
+│   │   └── monitor.js             # 管理接口与服务调度
+│   ├── ui/                        # 控制面板静态文件
+│   ├── config/                    # 引导配置与默认规则模板
+│   ├── hermes-kernel/             # 完整包内的源码归档；升级包不含
+│   │   ├── hermes-src.tar.gz
+│   │   └── archive.json           # 归档身份与校验信息
+│   ├── tui/                       # 终端界面资源
+│   ├── lib/                       # x64 / arm64 私有兼容库
+│   └── hermes-agent.sock          # 面板 Unix socket（运行时生成）
 ├── home/                          # → /vol1/@apphome/hermes-agent（data/ 所在位置）
 └── var/                           # → /vol1/@appdata/hermes-agent（运行时数据，升级保留）
     ├── app.pid                    # Monitor 进程 PID
@@ -74,9 +103,25 @@ Hermes Agent 是专为适配飞牛 NAS（fnOS）的 AI 助手应用，通过原�
     ├── monitor.token              # API 认证令牌
     ├── monitor.log                # Monitor 运行日志
     └── info.log                   # 安装/启停日志
+------------------------------------------------------------------------
+/var/apps/hermes-agent/shares/hermes-agent/                # fnOS 配置的 hermes-agent 应用共享目录
+├── backups/                                               # 普通备份与恢复前的保险备份
+│   └── YYYY/MM/
+│       ├── hermes-backup-<时间戳>-<UUID>.zip
+│       ├── hermes-backup-<时间戳>-<UUID>.zip.json          # 签名校验记录
+│       └── hermes-backup-<时间戳>-<UUID>.zip.details.json  # 明细与脱敏日志
+└── .backup-state/
+    └── backup-job.json                                    # 共享任务状态副本，不替代本机记录
 ```
 
-> `vol1` 为示例，实际卷号由安装时选择的存储空间决定。
+> `vol1` 为示例，实际卷号由安装时选择的存储空间决定。业务文件及备份目录按使用情况生成，并非每台设备都会具备全部项目；共享根以备份页显示为准。以上目录清单不代表备份会原样保存整个 `data`，源码、运行环境、缓存和内部保护文件等会被排除。
+
+### 备份与恢复
+
+- 在「备份」页保存聊天、记忆、技能、设置和工作区等数据，不包含源码、运行环境和缓存。当前仅支持官方 Hermes 0.23.5 及以上，旧内核请到「更新」页升级。
+- 备份按年、月存入共享目录，旧备份不自动删除。另存时请一起保留 ZIP 及其两份 JSON 记录。
+- 恢复前先保留当前数据库和保险备份，再替换同名业务文件；其他文件不删除，内核不回退。停服后恢复失败会保持暂停，不自动还原。
+- 备份含密码和 API Key，未加密，请勿公开上传。
 
 ## 进程架构
 

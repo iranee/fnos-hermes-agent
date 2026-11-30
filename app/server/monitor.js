@@ -6,7 +6,7 @@ import { randomBytes } from "crypto";
 import { networkInterfaces } from "os";
 import { spawn as spawnAsync } from "child_process";
 import { createGatewayOwnership } from "./process-ownership.js";
-import { createKernelRuntime } from "./kernel-runtime.js";
+import { createKernelRuntime, KERNEL_MISSING } from "./kernel-runtime.js";
 import { createKernelVersion } from "./kernel-version.js";
 import { createGitHubCredentials } from "./github-credentials.js";
 import { createKernelUpdateCheck } from "./kernel-update-check.js";
@@ -14,6 +14,10 @@ import { createKernelBootstrap } from "./kernel-bootstrap.js";
 import { createKernelUpdateJob } from "./kernel-update-job.js";
 import { runKernelProcess } from "./kernel-process.js";
 import { createKernelMaintenance } from "./kernel-maintenance.js";
+import { createSharedStorage } from "./shared-storage.js";
+import { createRuntimeRecovery } from "./runtime-recovery.js";
+import { createBackupRestore } from "./backup-restore.js";
+import { createRecoveryApi, createBackupControlApi } from "./recovery-api.js";
 import { createKernelControl } from "./kernel-control.js";
 import { createKernelNativeApi } from "./kernel-native-api.js";
 import { createKernelControlSocket } from "./kernel-control-socket.js";
@@ -23,7 +27,7 @@ import { initChannels, handleGetChannels, handleSaveChannel, handleToggleChannel
 import { initPrimaryConfig, readModelConfiguration, patchModelConfiguration,
   resolveModelTestProvider, fetchGatewayModels, probeApiFormat } from "./primary-config.js";
 import { createWebappProxy } from "./webapp-proxy.js";
-import { createPythonControl, createWebappRuntime, WebappError } from "./webapp-runtime.js";
+import { createGatewayApiKeys, createPythonControl, createWebappRuntime, WebappError } from "./webapp-runtime.js";
 import { createStartupDeadline, STARTUP_TIMEOUT_MS } from "./startup-readiness.js";
 import { isFnosAdmin, requestOrigin, browserOrigin, authorizePanel, panelDenied, panelToken, authorizedOrigin } from "./fnos-access.js";
 import { createDashboardProcess } from "./dashboard-process.js";
@@ -164,6 +168,15 @@ function getLANIP() {
   }
   return "127.0.0.1";
 }
+function localAddresses() {
+  const found = [];
+  for (const [name, entries] of Object.entries(networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (!entry.internal && entry.family === "IPv4") found.push({ address: entry.address, name });
+    }
+  }
+  return found;
+}
 
 function formatUptime(ms) {
   const s = Math.floor(ms / 1000);
@@ -199,11 +212,20 @@ const kernelUpdateCheck = createKernelUpdateCheck({ runtime: kernelRuntime, data
   credentials: githubCredentials });
 const kernelRequests = new Set();
 let kernelUpdateJob;
+let backupRestore;
 let kernelGateError = "";
+function backupBlocked() {
+  if (!backupRestore) return false;
+  const state = backupRestore.maintenanceStatus();
+  // 内核任务借用备份锁期间由内核任务自己把门，不算备份占用；锁状态存疑时仍按备份暂停处理。
+  if (state.reservation === "update" && state.recoveryRequired !== true) return false;
+  return state.busy || state.recoveryRequired === true;
+}
 function kernelBusy() {
   try {
-    const busy = !!kernelUpdateJob?.busy();
-    kernelGateError = "";
+    const backup = backupBlocked();
+    const busy = backup || !!kernelUpdateJob?.busy();
+    kernelGateError = backup ? "备份恢复任务尚未结束，请在备份页面查看进度或处理暂停" : "";
     return busy;
   } catch {
     if (!kernelGateError) log("[kernel-update] 无法确认更新锁状态，已暂停服务操作和自动启动；请检查更新日志");
@@ -211,8 +233,20 @@ function kernelBusy() {
     return true;
   }
 }
+let kernelMissingNoted = false;
 function kernelAutoStartAllowed() {
   if (kernelBusy()) return false;
+  if (kernelRuntime.missing()) {
+    if (!kernelMissingNoted) {
+      log(`[kernel] ${KERNEL_MISSING}；在此之前不自动启动服务`);
+      try {
+        log(`[kernel] 已找过这些位置，都没有 hermes_cli/main.py：${kernelRuntime.locations().map(item => item.root).join("、")}`);
+      } catch (error) { log(`[kernel] 列出查找位置失败：${error.message}`); }
+    }
+    kernelMissingNoted = true;
+    return false;
+  }
+  kernelMissingNoted = false;
   try {
     const status = kernelUpdateJob.status();
     return !status.storageError && !status.job?.recoveryRequired;
@@ -238,7 +272,6 @@ const UPSTREAM_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 
 // APP_DIR 现已确定，可以安全读取 manifest 版本
 APP_VERSION = readAppVersion();
-log(`[启动检测] 应用包版本 (manifest): ${APP_VERSION}`);
 
 mkdirSync(VAR_DIR, { recursive: true });
 
@@ -247,7 +280,7 @@ function formatHermesVersion(raw) {
   const text = raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trim();
   // 只读 Hermes 行，兼容完整的历史版本缓存，找不到时绝不改从依赖、路径或诊断信息里推测版本/日期。
   const named = text.match(/^[ \t]*Hermes[ \t]+Agent[ \t]+([^\r\n]*)/im);
-  const match = (named ? named[1].trim() : text).match(/^v?(unknown|\d+\.\d+\.\d+)(?:[ \t]+\((\d{4})[-./](\d{1,2})[-./](\d{1,2})\))?(?:[ \t]+·[ \t]+(?:upstream[ \t]+[a-f0-9]{7,40}|(?:stable|preview|edge)[ \t]+·[ \t]+local[ \t]+[a-f0-9]{7,40}))?$/i);
+  const match = (named ? named[1].trim() : text).match(/^v?(unknown|\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:[ \t]+\((\d{4})[-./](\d{1,2})[-./](\d{1,2})\))?(?:[ \t]+·[ \t]+(?:upstream[ \t]+[a-f0-9]{7,40}|(?:stable|preview|edge)[ \t]+·[ \t]+local[ \t]+[a-f0-9]{7,40}))?$/i);
   if (!match || match[1].toLowerCase() === "unknown" || /^\d{4}\./.test(match[1])) return "unknown";
   let out = `v${match[1]}`;
   if (match[2]) out += ` (${match[2]}.${Number(match[3])}.${Number(match[4])})`;
@@ -268,9 +301,13 @@ try {
 // 必须走异步执行：此定时器在服务开始监听后触发，同步子进程一旦挂起会冻结事件循环，
 // 导致首屏 index.html 等全部请求被拖住直至子进程退出（#141 白屏根因）。
 let versionProbe = 0;
+let confirmedHermesVersion = null;
 function refreshHermesVersion() {
   const probe = ++versionProbe;
-  log(`[版本检测] 正在核实 Hermes Agent 版本（当前：${HERMES_VERSION === "unknown" ? "待确认" : HERMES_VERSION}）`);
+  if (kernelRuntime.missing()) {
+    log(`[版本检测] ${KERNEL_MISSING}`);
+    return Promise.resolve();
+  }
   return kernelVersion.read({ fresh: true }).then((identity) => {
       if (probe !== versionProbe) return;
       if (!identity) {
@@ -284,7 +321,10 @@ function refreshHermesVersion() {
           try { writeFileSync(VERSION_FILE, realVer, { mode: 0o644 }); } catch (e2) {
             log(`[版本检测] 后台刷新写入缓存失败: ${e2.message}`);
           }
-          log(`[版本检测] Hermes Agent 版本已刷新：${realVer}`);
+        }
+        if (confirmedHermesVersion !== realVer) {
+          confirmedHermesVersion = realVer;
+          log(`[版本检测] Hermes Agent 版本：${realVer}`);
         }
       }
     }).catch((e) => {
@@ -292,7 +332,6 @@ function refreshHermesVersion() {
     });
 }
 process.nextTick(refreshHermesVersion);
-log(`[启动检测] Hermes Agent 版本：${HERMES_VERSION === "unknown" ? "待确认" : HERMES_VERSION}`);
 
 // ─── 启动令牌（写入 VAR_DIR 供本机 CLI/脚本读取）────────────────────────────
 const HERMES_TOKEN_MIRROR = `${DATA_DIR}/.monitor_token`;
@@ -313,6 +352,7 @@ const MONITOR_TOKEN = (() => {
 })();
 
 // ─── 主模型配置模块接入：注入路径 / 日志 / 本机令牌等共用设施 ───────────
+const gatewayApi = createGatewayApiKeys({ keyFile: `${VAR_DIR}/api-external.key`, monitorToken: MONITOR_TOKEN, api: GATEWAY_API });
 initPrimaryConfig({ varDir: VAR_DIR, dataDir: DATA_DIR, log, monitorToken: MONITOR_TOKEN,
   runtime: kernelRuntime, networkProxy });
 
@@ -625,6 +665,7 @@ async function stopOwnedGateway(timeoutMs = 28000) {
     return stopped;
   } catch (error) { expectedGatewayExit = null; throw error; }
 }
+let externalHostMissing = "";
 async function spawnHermes() {
   if (shuttingDown) throw new WebappError("Monitor is shutting down");
   if (gatewayStarting) return gatewayStarting;
@@ -634,10 +675,15 @@ async function spawnHermes() {
     if (previous.state === "owned") return { ok: true, pid: previous.identity.pid };
     if (previous.state !== "gone") throw new WebappError(previous.reason || "Gateway PID was replaced", 409);
     if (process.platform !== "linux") throw new WebappError("Gateway ownership requires Linux /proc");
-    await instanceControl("configure-default");
+    const prepared = await instanceControl("configure-default");
     if (shuttingDown) throw new WebappError("Monitor is shutting down");
     const configured = inspectGateway();
     if (configured.state !== "gone") throw new WebappError(configured.reason || "Gateway appeared during default WebApp setup", 409);
+    // WebApp 指定地址暂不在本机（例如 Tailscale 还没连上）时，保留地址恢复后的重启跟踪。
+    const hostMissing = prepared?.external === true && prepared.host_available === false;
+    externalHostMissing = hostMissing ? prepared.host : "";
+    if (hostMissing) log(`[webapp] 外部访问地址 ${prepared.host} 现在不在本机，地址就绪后会自动重启网关`);
+    const apiEnv = gatewayApi.launchEnv();
     mkdirSync(`${DATA_DIR}/logs`, { recursive: true });
     const command = kernelRuntime.command(["gateway", "run", "--quiet"]);
     const launch = command.selected.kind === "source" ? { id: command.selected.id, root: command.selected.root,
@@ -651,9 +697,9 @@ async function spawnHermes() {
       const current = inspectGateway();
       if (current.state !== "gone") throw new WebappError(current.reason || "Gateway appeared before spawn", 409);
       child = spawnAsync(command.executable, command.args, {
-        cwd: command.cwd, env: { ...telegramProxy.env, API_SERVER_KEY: MONITOR_TOKEN,
+        cwd: command.cwd, env: { ...telegramProxy.env,
           ...(launch ? { FNOS_LAUNCH_TOKEN: launch.token, FNOS_LAUNCH_ROLE: "Gateway" } : {}),
-          API_SERVER_PORT: String(GATEWAY_PORT), API_SERVER_HOST: "127.0.0.1" },
+          API_SERVER_PORT: String(GATEWAY_PORT), ...apiEnv },
         stdio: ["ignore", fd, fd], detached: true,
       });
       gatewayTelegramProxy = telegramProxy;
@@ -688,7 +734,12 @@ async function spawnHermes() {
     });
     expectedGatewayExit = null;
     // exec 和 /proc 可见性可能略晚于 spawn 事件。不能只信 child.pid。
-    const deadline = Date.now() + (launch ? 30000 : 2000);
+    const deadline = Date.now() + (launch ? 30000 : 10000);
+    const exitedWithin = async ms => {
+      const until = Date.now() + ms;
+      while (!exited && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
+      return exited;
+    };
     while (!exited) {
       const result = launch ? ownership.claim(child.pid, launch) : ownership.inspect(child.pid);
       if (result.state === "owned") {
@@ -706,7 +757,17 @@ async function spawnHermes() {
       }
       if (Date.now() >= deadline) {
         await closeTelegramProxy();
-        if (result.state !== "gone") durableWriteGatewayRecord(PID_GATEWAY, String(child.pid));
+        // 核实不了的新进程不能留着：只剩一个 PID 时，启动、停止和自动拉起都会被挡住，只能重启应用。
+        // 这是本次刚启动的子进程，用自己的句柄结束它，不靠 /proc 判断归属；退出后按异常退出走自动拉起。
+        if (result.state !== "gone") {
+          log(`[gateway] 新进程没能在期限内通过归属核实，正在结束它: ${result.reason || result.state}`);
+          for (const [signal, ms] of [["SIGTERM", 8000], ["SIGKILL", 3000]]) {
+            if (exited) break;
+            try { child.kill(signal); } catch { /* 已经退出 */ }
+            await exitedWithin(ms);
+          }
+          if (!exited) durableWriteGatewayRecord(PID_GATEWAY, String(child.pid));
+        }
         throw new WebappError(result.reason || "Cannot verify spawned gateway");
       }
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -738,7 +799,7 @@ async function instanceControl(action, payload, { duringShutdown = false } = {})
   if (action === "configure-default" && tracked.state !== "gone") {
     throw new WebappError("Gateway is already running; default settings were not changed", 409);
   }
-  if (["configure", "idle", "launch"].includes(action)) {
+  if (["configure", "external-configure", "idle", "launch"].includes(action)) {
     const live = await instanceControl("status", undefined, { duringShutdown });
     const verified = inspectGateway();
     if (tracked.state === "owned" && (verified.state !== "owned" || verified.identity.pid !== tracked.identity.pid
@@ -781,6 +842,7 @@ async function instanceControl(action, payload, { duringShutdown = false } = {})
 const webappRuntime = createWebappRuntime({
   control: instanceControl, stopGateway: () => stopOwnedGateway(),
   basePath: BASE_PATH, port: WEBAPP_PORT, startGateway: spawnHermes,
+  waitGateway: () => waitForGateway(),
   onPid: pid => { if (pid) acceptGatewayPid(pid); },
 });
 const webappProxy = createWebappProxy({
@@ -823,6 +885,7 @@ const kernelMaintenance = createKernelMaintenance({
   stopGateway: () => stopOwnedGateway(),
   startGateway: () => { resetGatewayCrashLoop(); return spawnHermes(); },
   dashboard: dashboardRuntime, stopping: () => shuttingDown,
+  kernelMissing: () => kernelRuntime.missing(),
   gatewayHealthy,
   webappHealthy: async () => (await webappRuntime.status(true)).healthy === true,
 });
@@ -830,6 +893,7 @@ const kernelBootstrap = createKernelBootstrap({ appDir: APP_DIR, dataDir: DATA_D
   runtime: kernelRuntime, run: runKernelProcess });
 kernelUpdateJob = createKernelUpdateJob({ dataDir: DATA_DIR, varDir: VAR_DIR, runtime: kernelRuntime,
   bootstrap: kernelBootstrap, checker: kernelUpdateCheck, networkProxy, credentials: githubCredentials,
+  acquireMaintenance: () => backupRestore.reserveUpdate(),
   services: { ...kernelMaintenance, async resume(...args) {
     try { return await kernelMaintenance.resume(...args); }
     finally {
@@ -840,7 +904,41 @@ kernelUpdateJob = createKernelUpdateJob({ dataDir: DATA_DIR, varDir: VAR_DIR, ru
     }
   } },
   log: (text, level) => log(`[kernel-update][${level || "info"}] ${text}`) });
-const kernelControl = createKernelControl({ runtime: kernelRuntime, checker: kernelUpdateCheck, job: kernelUpdateJob, version: kernelVersion });
+const sharedStorage = createSharedStorage({ appDir: APP_DIR, dataDir: DATA_DIR, varDir: VAR_DIR });
+const runtimeRecovery = createRuntimeRecovery({ appDir: APP_DIR, dataDir: DATA_DIR, varDir: VAR_DIR,
+  runtime: kernelRuntime, run: runKernelProcess });
+backupRestore = createBackupRestore({ runtime: kernelRuntime,
+  maintenance: { ...kernelMaintenance, async resume(...args) {
+    const result = await kernelMaintenance.resume(...args);
+    if (args[0]) await refreshHermesVersion();
+    return result;
+  } },
+  dataDir: DATA_DIR, storage: sharedStorage, recovery: runtimeRecovery, run: runKernelProcess,
+  updateBusy: () => {
+    const state = kernelUpdateJob.status();
+    return kernelUpdateJob.busy() || !!state.storageError || !!state.job?.recoveryRequired;
+  },
+  stopping: () => shuttingDown,
+  readWebappEnabled: async () => (await instanceControl("settings")).enabled,
+  log: text => log(`[backup] ${text}`),
+  protectedPaths: [".hermes-src/active.json", "packaged-kernels/active.json", ".monitor_token", ".fnos-kernel-update.lock"],
+});
+const recoveryApi = createRecoveryApi({ service: backupRestore, token: MONITOR_TOKEN });
+const startKernelUpdate = kernelUpdateJob.start.bind(kernelUpdateJob);
+kernelUpdateJob.start = options => {
+  if (backupBlocked()) throw new WebappError("请先完成备份恢复任务并处理暂停，再更新 Hermes", 409);
+  return startKernelUpdate(options);
+};
+const kernelControl = createKernelControl({ runtime: kernelRuntime, checker: kernelUpdateCheck, job: kernelUpdateJob, version: kernelVersion,
+  onChannelChange: refreshHermesVersion });
+const handleKernelControl = kernelControl.handle.bind(kernelControl);
+kernelControl.handle = req => {
+  const localPath = new URL(req.url).pathname.replace(/^\/app\/[^/]+/, "").replace(/\/+$/, "");
+  if (backupBlocked() && !(req.method === "GET" && ["/api/hermes/kernel", "/api/hermes/update/status"].includes(localPath))) {
+    return Response.json({ ok: false, error: "备份恢复维护期间不能操作内核" }, { status: 409, headers: { "cache-control": "no-store" } });
+  }
+  return handleKernelControl(req);
+};
 const kernelNativeApi = createKernelNativeApi({ runtime: kernelRuntime, control: kernelControl, job: kernelUpdateJob, dataDir: DATA_DIR });
 const networkControl = createNetworkControl({ networkProxy, busy: () => shuttingDown || kernelBusy(),
   onChanged: status => manageServices(async () => {
@@ -857,21 +955,34 @@ async function handleNetworkRequest(req) {
   kernelRequests.add(pending);
   try { return await pending; } finally { kernelRequests.delete(pending); }
 }
-const kernelControlSocket = createKernelControlSocket({ varDir: VAR_DIR, handle: req =>
-  networkControl.matches(new URL(req.url).pathname) ? handleNetworkRequest(req) : kernelControl.handle(req) });
+const backupControlApi = createBackupControlApi({ service: backupRestore });
+const kernelControlSocket = createKernelControlSocket({ varDir: VAR_DIR, handle: req => {
+  const pathname = new URL(req.url).pathname;
+  if (pathname.startsWith("/api/backup/")) return backupControlApi.handle(req);
+  return networkControl.matches(pathname) ? handleNetworkRequest(req) : kernelControl.handle(req);
+} });
+// 启动时没有内核就先不起 Dashboard，等构建完成后由定时巡检补上这一次默认启动。
+let dashboardAutoStartPending = false;
+function startDashboardByDefault() {
+  return manageServices(() => kernelAutoStartAllowed() ? dashboardRuntime.start() : undefined)
+    .catch(error => log(`[dashboard] 默认启动失败: ${error.message}`));
+}
 export async function startMonitor() {
   await kernelControlSocket.start();
   githubCredentials.start();
-  manageServices(() => kernelAutoStartAllowed() ? dashboardRuntime.start() : undefined)
-    .catch(error => log(`[dashboard] 默认启动失败: ${error.message}`));
+  dashboardAutoStartPending = kernelRuntime.missing();
+  try {
+    const selected = kernelRuntime.resolve();
+    if (!dashboardAutoStartPending) log(`[kernel] 使用的 Hermes 内核：${selected.root}`);
+  } catch (error) { log(`[kernel] 无法确定 Hermes 内核位置：${error.message}`); }
+  startDashboardByDefault();
 }
 
 async function gatewayHealthy() {
   try {
     const live = await instanceControl("status");
     if (!live.pid || live.control_ready !== true) return false;
-    const response = await fetch(`${GATEWAY_API}/models`, { headers: { Authorization: `Bearer ${MONITOR_TOKEN}` },
-      signal: AbortSignal.timeout(3000) });
+    const response = await gatewayApi.models(3000);
     await response.body?.cancel();
     return response.ok;
   } catch { return false; }
@@ -909,7 +1020,8 @@ function keepGatewayAlive(reason, verifyExisting = false) {
   let state;
   try { state = inspectGateway().state; } catch (error) { log(`[gateway] 自动拉起前检查失败: ${error.message}`); return Promise.resolve(); }
   const autoEnableRequested = webappAutoStartPending && !webappAutoStartCancelled;
-  if (state !== "gone" && !(state === "owned" && (verifyExisting || autoEnableRequested))) return Promise.resolve();
+  // 外部访问地址还没就绪时 WebApp 起不来，等地址出现后的那次重启再确认，不每 30 秒重试一遍。
+  if (state !== "gone" && !(state === "owned" && (verifyExisting || (autoEnableRequested && !externalHostMissing)))) return Promise.resolve();
   log(`[gateway] 自动启动/就绪核查: ${reason}`);
   keepAliveInFlight = manageServices(async () => {
     // 被手动操作取消的开启任务直接退出，不能退化成一次普通 Gateway 拉起。
@@ -942,7 +1054,24 @@ function keepGatewayAlive(reason, verifyExisting = false) {
   return keepAliveInFlight;
 }
 setTimeout(() => keepGatewayAlive("应用启动", true), 2500).unref();
-setInterval(() => keepGatewayAlive("定时巡检发现未运行"), 30000).unref();
+setInterval(() => {
+  if (dashboardAutoStartPending && !shuttingDown && kernelAutoStartAllowed()) {
+    dashboardAutoStartPending = false;
+    startDashboardByDefault();
+  }
+  keepGatewayAlive("定时巡检发现未运行");
+  recoverExternalHost();
+}, 30000).unref();
+function recoverExternalHost() {
+  const host = externalHostMissing;
+  if (!host || shuttingDown || !gatewayDesired || gatewayStarting || keepAliveInFlight || kernelBusy()) return;
+  if (!localAddresses().some(entry => entry.address === host)) return;
+  manageServices(async () => {
+    if (externalHostMissing !== host || !gatewayDesired || inspectGateway().state !== "owned") return;
+    log(`[webapp] 外部访问地址 ${host} 已就绪，重启网关使其生效`);
+    await restartGateway();
+  }).catch(error => log(`[webapp] 外部访问地址就绪后的重启未完成: ${error.message}`));
+}
 
 // 应用包版本更新检查器（/api/update/check 用，实时查询 GitHub，仅成功结果缓存 5 分钟、失败态不缓存）
 const appUpdateChecker = createUpdateChecker({ appDir: APP_DIR, log, cacheFile: `${VAR_DIR}/update-latest.txt`, networkProxy, credentials: githubCredentials });
@@ -989,10 +1118,8 @@ async function handleFetch(req) {
     const t0 = Date.now();
     let ok = false, err = null;
     try {
-      const r = await fetch(`${GATEWAY_API}/models`, {
-        headers: { "Authorization": `Bearer ${MONITOR_TOKEN}` },
-        signal: AbortSignal.timeout(2000),
-      });
+      const r = await gatewayApi.models(2000);
+      await r.body?.cancel();
       ok = r.ok;
       if (!ok) err = `HTTP ${r.status}`;
     } catch (e) { err = e?.message || String(e); }
@@ -1038,7 +1165,7 @@ async function handleFetch(req) {
       transport: SOCKET_PATH ? "unix" : "tcp",
       socket_path: SOCKET_PATH || null,
       api_server_port: GATEWAY_PORT,
-      api_server_url: `http://${getLANIP()}:${GATEWAY_PORT}`,
+      api_server_url: GATEWAY_API,
     }), { headers: jsonHeaders() });
   }
 
@@ -1053,6 +1180,7 @@ async function handleFetch(req) {
     const local = localBuild.version;
     let latest = null;
     let publishedAt = null;
+    let release = null;
     let error = null;
     let limited = false;
     try {
@@ -1061,6 +1189,7 @@ async function handleFetch(req) {
       if (r && r.ok && r.latest) {
         latest = r.latest;
         publishedAt = r.published_at || null;
+        release = { tag_name: r.tag_name || "", html_url: r.html_url || "" };
       } else if (r && !r.ok) {
         error = r.error || "fetch_failed";
       } else {
@@ -1077,6 +1206,7 @@ async function handleFetch(req) {
       force_limit: quota.limit, force_remaining: quota.remaining, force_reset_at: quota.resetAt,
       last_latest: lastKnown && lastKnown.ok ? lastKnown.latest : null, last_checked_at: appUpdateChecker.getLastCheckedAt() };
     if (limited) payload.limited = true;
+    if (release) Object.assign(payload, release);
     if (error) payload.error = error;
     return new Response(JSON.stringify(payload), { headers: { ...jsonHeaders(), "Cache-Control": "no-store" } });
   }
@@ -1086,7 +1216,7 @@ async function handleFetch(req) {
   if (path === "/api/app/update/check") {
     try {
       const GITHUB_REPO = process.env.GITHUB_REPO || "iranee/fnos-hermes-agent";
-      const data = await checkLatestVersion(networkProxy, { credentials: githubCredentials });
+      const data = await checkLatestVersion(networkProxy, { credentials: githubCredentials, log });
       if (!data.ok) {
         return new Response(JSON.stringify({
           ...data,
@@ -1143,7 +1273,7 @@ async function handleFetch(req) {
   // 查询最新版本（只读，含 GitHub release 页面与 FPK 资产下载直链）
   if (path === "/api/app/update/latest" && req.method === "GET") {
     try {
-      const result = await checkLatestVersion(networkProxy, { credentials: githubCredentials });
+      const result = await checkLatestVersion(networkProxy, { credentials: githubCredentials, log });
       return new Response(JSON.stringify(result), {
         headers: { ...jsonHeaders(), "Cache-Control": "no-store" }
       });
@@ -1204,13 +1334,40 @@ async function handleFetch(req) {
     if (keepAliveInFlight || gatewayStarting) return Response.json({ ok: false, starting: true }, { status: 503, headers: jsonHeaders() });
     const began = Date.now();
     try {
-      const current = await webappRuntime.status(true);
-      if (current.enabled === false) throw new WebappError("WebApp is disabled; enable it in the control panel", 409);
-      if (current.error) throw new WebappError(current.error);
-      if (!current.running || !current.healthy) return Response.json({ ok: false, starting: true }, { status: 503, headers: jsonHeaders() });
-      const result = await webappRuntime.launch();
-      log(`[webapp] 签发 WebApp 访问 Token 耗时 ${Date.now() - began}ms`);
-      return Response.json({ ok: true, url: `${origin}${result.path}${result.hash}`, elapsed_ms: Date.now() - began }, { headers: jsonHeaders() });
+      // 外部访问模式由官方登录页把关，不签发票据：状态还新鲜就不再起 Python。
+      let direct = webappRuntime.signInEntry?.() || null;
+      if (!direct) {
+        const current = await webappRuntime.status(true);
+        if (current.enabled === false) throw new WebappError("WebApp is disabled; enable it in the control panel", 409);
+        if (current.error) throw new WebappError(current.error);
+        if (!current.running || !current.healthy) return Response.json({ ok: false, starting: true }, { status: 503, headers: jsonHeaders() });
+        direct = webappRuntime.signInEntry?.() || null;
+      }
+      const result = direct || await webappRuntime.launch();
+      const signIn = result.signIn === true;
+      return Response.json({ ok: true, url: `${origin}${result.path}${result.hash}`, sign_in: signIn, elapsed_ms: Date.now() - began }, { headers: jsonHeaders() });
+    } catch (error) {
+      return Response.json({ ok: false, error: error.message }, { status: error.status || 503, headers: jsonHeaders() });
+    }
+  }
+  if (path === "/api/webapp/external" && ["GET", "POST"].includes(req.method)) {
+    try {
+      if (req.method === "GET") {
+        const settings = await webappRuntime.externalSettings();
+        return Response.json({ ok: true, ...settings, port: WEBAPP_PORT, addresses: localAddresses() }, { headers: jsonHeaders() });
+      }
+      let body;
+      try { body = await req.json(); } catch { body = null; }
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.enabled !== "boolean") {
+        throw new WebappError("enabled must be boolean", 400);
+      }
+      const payload = { enabled: body.enabled };
+      for (const key of ["username", "password"]) if (typeof body[key] === "string" && body[key]) payload[key] = body[key];
+      if (body.enabled && typeof body.host === "string") payload.host = body.host;
+      const result = await manageServices(() => webappRuntime.setExternal(payload));
+      const scope = result.host && result.host !== "0.0.0.0" ? `（仅 ${result.host}）` : "";
+      log(`[webapp] 外部访问已${payload.enabled ? "开启" : "关闭"}${scope}${result.restarted ? "，网关已重启" : ""}`);
+      return Response.json({ ...result, port: WEBAPP_PORT, addresses: localAddresses() }, { headers: jsonHeaders() });
     } catch (error) {
       return Response.json({ ok: false, error: error.message }, { status: error.status || 503, headers: jsonHeaders() });
     }
@@ -1533,7 +1690,7 @@ async function gracefulShutdown() {
   try {
     webappProxy.close();
     dashboardProxy.close();
-    const jobCleanup = await Promise.allSettled([kernelUpdateJob.shutdown(), kernelControlSocket.close()]);
+    const jobCleanup = await Promise.allSettled([backupRestore.shutdown(), kernelUpdateJob.shutdown(), kernelControlSocket.close()]);
     jobCleanup.push(...await Promise.allSettled([githubCredentials.close()]));
     const stopped = await Promise.allSettled([
       (async () => {
@@ -1610,7 +1767,7 @@ h1{font-size:16px;margin:0 0 6px;font-weight:600}
 <script>
 (function(){
   var cfg=${config};
-  var zh=[['Official WebApp assets are missing','WebApp 资源缺失或过期，请通过应用中心覆盖安装完整应用包'],['Official Dashboard assets are missing','Dashboard 资源缺失，请通过应用中心覆盖安装完整应用包'],['Gateway crash loop','Gateway 短时间内多次异常退出，稍后会自动重试'],['Dashboard is starting','Dashboard 正在启动'],['Dashboard did not become ready','Dashboard 启动超时，请查看 dashboard.log'],['Dashboard exited during startup','Dashboard 启动过程中退出，请查看 dashboard.log'],['Gateway did not apply WebApp settings','Gateway 未在规定时间内就绪，请查看 Gateway 日志'],['Gateway failed to start','Gateway 启动失败，请查看日志'],['WebApp is unavailable','WebApp 暂不可用'],['WebApp is disabled','WebApp 未开启，请在控制面板的设置中开启 WebApp 功能'],['Existing config.yaml is unreadable or invalid','原配置无法读取或格式有误，文件已保留，请查看控制面板日志'],['WebApp is still starting','WebApp 仍在启动中，请稍后重试'],['WebApp still demands a separate sign-in','WebApp 仍要求单独登录，请在控制面板重启 Gateway 后重试'],['Gateway returned','Gateway 返回了无效的 WebApp 入口链接，请重启 Gateway 后重试'],['Monitor is shutting down','面板正在关闭']];
+  var zh=[['Official WebApp assets are missing','WebApp 资源缺失或过期，请通过应用中心覆盖安装完整应用包'],['Official Dashboard assets are missing','Dashboard 资源缺失，请通过应用中心覆盖安装完整应用包'],['Gateway crash loop','Gateway 短时间内多次异常退出，稍后会自动重试'],['Dashboard is starting','Dashboard 正在启动'],['Dashboard did not become ready','Dashboard 启动超时，请查看 dashboard.log'],['Dashboard exited during startup','Dashboard 启动过程中退出，请查看 dashboard.log'],['Gateway did not apply WebApp settings','Gateway 未在规定时间内就绪，请查看 Gateway 日志'],['Gateway failed to start','Gateway 启动失败，请查看日志'],['WebApp is unavailable','WebApp 暂不可用'],['WebApp is disabled','WebApp 未开启，请在控制面板的设置中开启 WebApp 功能'],['Existing config.yaml is unreadable or invalid','原配置无法读取或格式有误，文件已保留，请查看控制面板日志'],['WebApp is still starting','WebApp 仍在启动中，请稍后重试'],['WebApp still demands a separate sign-in','WebApp 仍要求单独登录，请在控制面板重启 Gateway 后重试'],['Refusing to bind','外部访问已开启，但登录账号不可用。请在控制面板的设置中重新保存外部访问的用户名和密码'],['Gateway returned','Gateway 返回了无效的 WebApp 入口链接，请重启 Gateway 后重试'],['Monitor is shutting down','面板正在关闭']];
   function t(m){m=String(m||'');for(var i=0;i<zh.length;i++)if(m.indexOf(zh[i][0])===0)return zh[i][1];return /[\\u4e00-\\u9fff]/.test(m)?m:(cfg.label+' 启动失败，详情见控制面板日志。');}
   var hint=document.getElementById('hint'),err=document.getElementById('err'),acts=document.getElementById('acts'),title=document.getElementById('title'),spin=document.getElementById('spin');
   var started=Date.now(),lastError='',fails=0;
@@ -1627,7 +1784,7 @@ h1{font-size:16px;margin:0 0 6px;font-weight:600}
       return r.json().catch(function(){throw new Error('HTTP '+r.status);});
     }).then(function(j){
       if(!j)return;fails=0;
-      if(j.ok&&j.url){title.textContent='WebApp 已就绪，正在进入…';hint.textContent='入口凭证签发耗时 '+Math.round(performance.now()-t0)+' ms';location.replace(j.url);return;}
+      if(j.ok&&j.url){title.textContent='WebApp 已就绪，正在进入…';hint.textContent=j.sign_in?'':'入口凭证签发耗时 '+Math.round(performance.now()-t0)+' ms';location.replace(j.url);return;}
       if(j.starting){
         lastError=j.error||'';title.textContent='正在启动 WebApp…';hint.textContent='首次启动约需 10～60 秒，就绪后自动进入。';
         if(lastError&&fatal.test(lastError)){finish(t(lastError));return;}
@@ -1674,6 +1831,9 @@ export async function handleServe(req, server) {
   if (!isFnosAdmin(req)) return panelDenied("PANEL_ADMIN", "需要 fnOS 管理员身份，请重新登录");
   if (shuttingDown) return new Response("Monitor is shutting down", { status: 503 });
   const localPath = (url.pathname.slice(BASE_PATH.length) || "/").replace(/\/+$/, "") || "/";
+  // 维护入口不计入待排空请求，否则暂停服务会等待自身结束。
+  if (recoveryApi.matches(localPath)) return recoveryApi.handle(req, localPath);
+  if (localPath === "/api/health" && req.method === "GET") return dispatchServe(req, server);
   // WebApp 后端面板不能检查或执行更新，避免绕过管理面板消耗 GitHub API；状态与回执仍可读。
   if (localPath === "/webapp/api/hermes/update" || localPath === "/webapp/api/hermes/update/check") {
     return Response.json({ ok: false, pid: null, name: "hermes-update", error: "webapp-update-disabled",
@@ -1703,7 +1863,12 @@ async function dispatchServe(req, server) {
     // 两个入口都不先探测 Python 就直接响应，新标签页不会空白：
     // WebApp 页面自己签发一次性票据（每个标签页都要新的，所以按钮不能直接链到 /webapp/），
     // Dashboard 代理则按需自行启动服务。
-    if (kind === "webapp") return startingPage("webapp");
+    if (kind === "webapp") {
+      // 外部访问模式不用票据，入口就是 WebApp 本身。只看已缓存的状态，拿不准就照旧出过渡页。
+      let direct = null;
+      try { if (!keepAliveInFlight && !gatewayStarting) direct = webappRuntime.signInEntry(); } catch { /* 照旧出过渡页 */ }
+      return direct ? redirectTo(`${BASE_PATH}/webapp/`) : startingPage("webapp");
+    }
     return redirectTo(`${BASE_PATH}/dashboard/sessions`);
   }
   if (webappProxy.matches(url.pathname)) {

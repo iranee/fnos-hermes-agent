@@ -80,7 +80,7 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
       const readyFile = `dashboard-ready-${randomBytes(12).toString("hex")}.json`;
       const command = runtime ? runtime.command(DASHBOARD_ARGS.slice(2)) : {
         executable: `${dataDir}/venv/bin/python`, args: DASHBOARD_ARGS, cwd: dataDir,
-        env: { ...env, HERMES_WEB_DIST: `${appDir}/hermes-src/hermes_cli/web_dist` },
+        env: { ...env, HERMES_WEB_DIST: env?.HERMES_WEB_DIST || `${appDir}/hermes-src/hermes_cli/web_dist` },
       };
       const launch = command.selected?.kind === "source" ? { id: command.selected.id, root: command.selected.root,
         token: randomBytes(32).toString("hex") } : null;

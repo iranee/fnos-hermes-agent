@@ -246,11 +246,15 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
       roots.add(absolute(entry, "PYTHONPATH entry"));
     }
     // Include staging/source generations even when the job has not selected its kernel environment yet.
-    const kernels = path.join(dataDir, "kernels");
-    if (safePath(kernels, { optional: true, directory: true })) {
-      for (const entry of fs.readdirSync(kernels, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) throw proxyError("NP_SYMLINK", "Kernel environment boundary contains a symlink");
-        if (entry.isDirectory()) roots.add(path.join(kernels, entry.name, "src"));
+    for (const base of [dataDir]) {
+      for (const store of [".hermes-src", "packaged-kernels"]) {
+        const kernels = path.join(base, store);
+        if (safePath(kernels, { optional: true, directory: true })) {
+          for (const entry of fs.readdirSync(kernels, { withFileTypes: true })) {
+            if (entry.isSymbolicLink()) throw proxyError("NP_SYMLINK", "Kernel environment boundary contains a symlink");
+            if (entry.isDirectory()) roots.add(path.join(kernels, entry.name, "src"));
+          }
+        }
       }
     }
     const files = new Set();

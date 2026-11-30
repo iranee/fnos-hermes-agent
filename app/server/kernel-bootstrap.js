@@ -1,11 +1,22 @@
-import { lstatSync, statSync, readFileSync, realpathSync, mkdirSync, readdirSync } from "node:fs";
+import { lstatSync, statSync, readFileSync, realpathSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { cp } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { formatKernelVersion } from "./kernel-version.js";
 
 const ORIGIN = "https://github.com/NousResearch/hermes-agent.git";
+// Never carried over from a local tree: another checkout's history, and per-machine dependency trees.
+const LOCAL_SKIP = new Set([".git", "node_modules", "venv", ".venv", "__pycache__"]);
+const SLOW_GIT = new Set(["fetch", "add", "reset", "clean"]);
+// A dropped connection costs one batch, not the whole release (about 27,000 files, 110 MB).
+const FETCH_BATCH = 1000, FETCH_ATTEMPTS = 5;
+// A stalled connection fails after a minute and is retried, instead of sitting until the 15-minute limit.
+const STALL = ["http.lowSpeedLimit=1000", "http.lowSpeedTime=60"];
+const PARTIAL_KEYS = [["remote.origin.promisor", "false"], ["remote.origin.partialclonefilter", "blob:none"],
+  ["extensions.partialclone", "origin"], ["gc.auto", "0"]];
 const IDENTITY = { HERMES_VERSION: /^v\d+\.\d+\.\d+$/, HERMES_COMMIT: /^[a-f0-9]{40}$/, HERMES_TAG: /^[a-f0-9]{40}$/ };
-const PINS = ["PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HERMES_RUNTIME_DIR", "HERMES_INSTALL_ROOT",
+const PINS = ["FNOS_PACKAGE_ROOT", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HERMES_RUNTIME_DIR", "HERMES_INSTALL_ROOT",
   "HERMES_PYTHON", "HERMES_PYTHON_SRC_ROOT", "HERMES_NODE", "HERMES_TUI_DIR", "HERMES_WEBAPP_DIST",
   "HERMES_WEB_DIST", "HERMES_DISABLE_LAZY_INSTALLS", "FNOS_LAUNCH_TOKEN", "FNOS_LAUNCH_ROLE",
   "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -119,10 +130,11 @@ function same(a, b) {
 }
 
 /** Requires an injected, argv-based run implementation. The caller owns serialization,
- * the maintenance window, proxy lifetime and publication. Failed generations are never removed.
+ * the maintenance window, proxy lifetime and publication. Failed generations are never removed
+ * (a local-source attempt that fails is emptied and redone by download inside the same generation).
  * complete() runs official config/skills migrations: source fallback is NOT a data rollback.
  */
-export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run }) {
+export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, retryDelayMs = 3000 }) {
   appDir = absolute(appDir, "APP_DIR");
   dataDir = absolute(dataDir, "DATA_DIR");
   varDir = absolute(varDir, "VAR_DIR");
@@ -130,18 +142,24 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
   for (const name of ["resolve", "generation", "environment", "command", "prepareAdapter"]) {
     if (typeof runtime?.[name] !== "function") throw new TypeError(`Kernel runtime requires ${name}()`);
   }
-  const kernels = path.join(dataDir, "kernels"), activeFile = path.join(kernels, "active.json");
+  const kernels = path.join(dataDir, ".hermes-src"), activeFile = path.join(kernels, "active.json");
   const bootstrapPython = path.join(dataDir, "venv", "bin", "python");
 
+  const preparedSelections = new Map();
   function selection() {
     const selected = runtime.resolve(); // Invalid JSON and symlinks must propagate, never fall back.
     const info = optional(activeFile);
     if (info && !info.isFile()) throw new Error("Kernel selection is not a regular file");
-    return { selected, identity: info ? `${info.ino}:${info.mtimeMs}:${readFileSync(activeFile, "utf8")}` : null };
+    const packageFile = path.join(dataDir, "packaged-kernels", "active.json");
+    const packageInfo = selected.kind === "package" && selected.root !== path.join(appDir, "hermes-src")
+      ? optional(packageFile) : null;
+    return { selected, snapshot: runtime.captureSelection?.(), identity: info ? `${info.ino}:${info.mtimeMs}:${readFileSync(activeFile, "utf8")}` : null,
+      packageIdentity: packageInfo?.isFile() ? `${packageInfo.ino}:${packageInfo.mtimeMs}:${readFileSync(packageFile, "utf8")}` : null };
   }
   function guard(initial) {
+    if (initial.snapshot) runtime.assertSelection(initial.snapshot);
     const current = selection();
-    if (current.identity !== initial.identity || !same(current.selected, initial.selected)) {
+    if (current.identity !== initial.identity || current.packageIdentity !== initial.packageIdentity || !same(current.selected, initial.selected)) {
       throw new Error("Active kernel selection changed during bootstrap/verification");
     }
   }
@@ -179,31 +197,91 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
         if (optional(dir)) directory(dir);
       }
     };
-    async function exec(executable, args, timeoutMs = 120000) {
+    // An internal operation supplies a diagnostic label, not a content filter. Its full stdout
+    // still goes to the caller. PM/completion omit the label and stream their human progress.
+    // runKernelProcess errors contain no output: retain at most 64 KiB / 200 recent lines
+    // per command for failure replay, independently of the runner's 8 MiB parsing budget.
+    async function exec(executable, args, timeoutMs = 120000, internal = "") {
       check();
+      const recent = [];
+      let bytes = 0, omitted = false;
+      const remember = (text, stream = "stdout") => {
+        if (text.length > 8192) { text = text.slice(-8192); omitted = true; }
+        const size = Buffer.byteLength(text);
+        recent.push({ text, stream, size });
+        bytes += size;
+        while (bytes > 64 * 1024 || recent.length > 200) {
+          bytes -= recent.shift().size;
+          omitted = true;
+        }
+      };
       const childEnv = { ...preparedEnv, PWD: selected.root };
-      const result = await run(executable, args, { cwd: selected.root,
-        env: environment(selected, prepareEnvironment ? prepareEnvironment(childEnv) : childEnv), signal,
-        timeoutMs, onLine: log, maxBuffer: 8 * 1024 * 1024 });
-      check();
-      if (!result || result.code !== 0 || typeof result.stdout !== "string" || typeof result.stderr !== "string") {
-        throw new Error(`Invalid/failed subprocess result: ${executable} (code ${result?.code})`);
+      let result;
+      try {
+        result = await run(executable, args, { cwd: selected.root,
+          env: environment(selected, prepareEnvironment ? prepareEnvironment(childEnv) : childEnv), signal,
+          timeoutMs, onLine: internal ? remember : log, maxBuffer: 8 * 1024 * 1024 });
+        check();
+        if (!result || result.code !== 0 || typeof result.stdout !== "string" || typeof result.stderr !== "string") {
+          throw new Error(`Invalid/failed subprocess result: ${executable} (code ${result?.code})`);
+        }
+        return result.stdout;
+      } catch (error) {
+        if (internal) {
+          // Also support injected runners returning a failed result without emitting lines.
+          if (!recent.length && result) {
+            for (const stream of ["stdout", "stderr"]) {
+              if (typeof result[stream] !== "string") continue;
+              if (result[stream].length > 32768) omitted = true;
+              for (const line of result[stream].slice(-32768).split(/\r?\n/)) if (line) remember(line, stream);
+            }
+          }
+          try {
+            const code = error?.code ? `；错误码：${error.code}` : "";
+            const exit = Number.isInteger(error?.exitCode) ? `；退出码：${error.exitCode}` : "";
+            log(`${internal}失败（目录：${selected.root}）：${error?.message || error}${code}${exit}`, "stderr");
+            if (omitted) log("诊断输出较多，仅保留最近 64 KiB / 200 行以内的输出", "stderr");
+            for (const { text, stream } of recent) log(text, stream);
+          } catch { /* A failed logger must not replace timeout, cancellation or safety errors. */ }
+        }
+        throw error;
       }
-      return result.stdout;
     }
-    const git = async args => {
+    const git = (args, { config = [], context } = {}) => {
       const operation = args[0];
-      const timeoutMs = operation === "fetch" ? 15 * 60 * 1000 : 120000;
-      log(`Git ${operation} started (timeout ${timeoutMs / 1000}s)`);
-      const result = await exec("git", ["--no-optional-locks", "-C", selected.root, ...args], timeoutMs);
-      log(`Git ${operation} completed`);
-      return result;
+      const timeoutMs = SLOW_GIT.has(operation) ? 15 * 60 * 1000 : 120000;
+      const purpose = context || {
+        init: "初始化独立源码仓库", config: `核对或设置源码仓库配置 ${args[2]?.startsWith("--") ? args[3] : args[2]}`,
+        remote: "设置或核对官方源码地址", fetch: "联网获取官方版本信息和文件清单",
+        "rev-parse": `核对源码版本与目录 ${args.at(-1)}`, "symbolic-ref": "设置源码发布分支",
+        add: "核对本地可复用的源码文件", reset: "补齐并还原官方源码文件",
+        clean: "移除官方版本清单以外的文件", "rev-list": "核对源码文件清单与完整性",
+        checkout: "写入已下载的官方源码", status: "核对源码目录是否干净",
+      }[operation];
+      return exec("git", ["--no-optional-locks", "-C", selected.root,
+        ...config.flatMap(item => ["-c", item]), ...args], timeoutMs, `${purpose}（Git ${operation}）`);
     };
     return { check, exec, git, log };
   }
-  function baseline() {
-    const file = path.join(appDir, "config", "bootstrap", "hermes-version.env");
+  function baseline(selected, log = () => {}) {
+    // A wrapper upgrade may pin a newer core than the retained ordinary kernel.
+    // Initialize from the selected persistent source identity, not the new wrapper.
+    const packageReceipt = path.join(selected.root, ".fnos-runtime.json");
+    const kept = path.join(path.dirname(selected.root), "bootstrap-version.env");
+    let retained;
+    // A kernel found without its package records is built from this package's own pin instead.
+    if (selected.root !== path.join(appDir, "hermes-src") && optional(packageReceipt)?.isFile() && optional(kept)?.isFile()) {
+      retained = json(readFileSync(packageReceipt, "utf8"), "persistent package receipt");
+      if (retained.schema !== 1 || retained.owner !== "fnos-hermes-prepare-runtime-v1" ||
+          !IDENTITY.HERMES_VERSION.test(retained.tag) || !IDENTITY.HERMES_COMMIT.test(retained.commit)) {
+        throw new Error("Invalid persistent bootstrap source identity");
+      }
+    }
+    const file = retained ? kept : path.join(appDir, "config", "bootstrap", "hermes-version.env");
     regular(file);
+    if (!retained && runtime.missing?.(selected)) {
+      log("本机没有可用的 Hermes 源码，本次按应用固定的版本重新构建，不代表恢复上一次升级后的版本");
+    }
     const values = {};
     for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
@@ -214,6 +292,9 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
       values[match[1]] = match[2];
     }
     if (Object.keys(values).length !== Object.keys(IDENTITY).length) throw new Error("Incomplete bootstrap version identity");
+    if (retained && (values.HERMES_VERSION !== retained.tag || values.HERMES_COMMIT !== retained.commit)) {
+      throw new Error("Bootstrap identity does not match the selected persistent receipt");
+    }
     // 标签对象 ID 也要核对：同一提交上重打的标签会换对象 ID，提交 ID 不变。
     return { version: values.HERMES_VERSION, commit: values.HERMES_COMMIT, tag: values.HERMES_TAG };
   }
@@ -230,9 +311,14 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
     await ctx.git(["config", "--local", "core.fileMode", "false"]);
   }
   async function health(ctx) {
-    const info = statSync(bootstrapPython); // A normal venv Python may itself be a symlink.
-    if (!info.isFile() || !(info.mode & 0o111)) throw new Error("Bootstrap Python is not executable");
-    const result = json(await ctx.exec(bootstrapPython, ["-I", "-B", "-c", PYTHON_HEALTH], 30000), "Python health response");
+    let info;
+    try { info = statSync(bootstrapPython); } // A normal venv Python may itself be a symlink.
+    catch (error) {
+      error.message = "私有 Python 不可用，请先重建私有运行环境，再构建更新环境；" + error.message;
+      throw error;
+    }
+    if (!info.isFile() || !(info.mode & 0o111)) throw new Error("Bootstrap Python is not executable；请先重建私有运行环境，再构建更新环境");
+    const result = json(await ctx.exec(bootstrapPython, ["-I", "-B", "-c", PYTHON_HEALTH], 30000, "检查构建用 Python、SSL 与 SQLite"), "Python health response");
     if (result.python !== realpathSync(bootstrapPython)) throw new Error("Bootstrap Python identity mismatch");
   }
   async function identity(ctx, selected, expected) {
@@ -261,7 +347,8 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
     return { commit, tree, branch };
   }
   async function probe(ctx, selected, phase) {
-    const answer = json(await ctx.exec(bootstrapPython, ["-I", "-B", "-c", PROBE, selected.root, phase], 300000), "PM acceptance response");
+    const answer = json(await ctx.exec(bootstrapPython, ["-I", "-B", "-c", PROBE, selected.root, phase], 300000,
+      phase === "pm" ? "核验隔离运行环境、依赖与启动器" : "核验运行环境与终端、网页构建产物"), "PM acceptance response");
     if (answer.schema !== 1 || answer.phase !== phase || answer.root !== realpathSync(selected.root) ||
         typeof answer.python !== "string" || !path.isAbsolute(answer.python)) throw new Error("PM acceptance identity mismatch");
   }
@@ -303,6 +390,7 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
     }
   }
   async function acceptance(ctx, selected) {
+    ctx.log("正在整体验收：核对源码、运行环境、终端与网页构建产物，并通过完整启动器检查配置和网页功能");
     const before = await identity(ctx, selected);
     stamp(selected.root, before);
     products(selected.root);
@@ -318,43 +406,154 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
           JSON.stringify(command.args) !== JSON.stringify(expected)) throw new Error("Runtime did not select the full source launcher");
       return command;
     };
-    const invoke = (args, helper) => {
+    const invoke = (args, helper, purpose) => {
       const command = commandFor(args, helper);
-      return ctx.exec(command.executable, command.args);
+      return ctx.exec(command.executable, command.args, 120000, purpose);
     };
-    const version = json(await invoke(["--home", dataDir, "version"], "webapp-control"), "local version response");
+    const version = json(await invoke(["--home", dataDir, "version"], "webapp-control", "核验启动器实际使用的内核版本"), "local version response");
     if (version.ok !== true || version.result?.root !== selected.root ||
         version.result?.commit !== before.commit || !formatKernelVersion(version.result)) {
       throw new Error("Local version identity does not match the selected Git revision");
     }
-    const help = await invoke(["--help"], "model-config");
+    const help = await invoke(["--help"], "model-config", "检查模型配置工具接口");
     if (!help.includes("--home")) throw new Error("Model-config helper did not expose its CLI");
     const model = commandFor(["--home", dataDir], "model-config");
     const modelResult = json(await ctx.exec(bootstrapPython, ["-I", "-B", "-c", MODEL_PREPARE,
-      model.executable, ...model.args]), "model-config prepare response");
+      model.executable, ...model.args], 120000, "只读验收模型配置工具"), "model-config prepare response");
     if (modelResult.ok !== true || !Object.hasOwn(modelResult, "revision")) throw new Error("Model-config helper acceptance failed");
-    const web = json(await invoke(["--home", dataDir, "check"], "webapp-control"), "WebApp helper response");
+    const web = json(await invoke(["--home", dataDir, "check"], "webapp-control", "检查网页应用是否就绪"), "WebApp helper response");
     if (web.ok !== true || web.result?.ready !== true) throw new Error("WebApp helper acceptance failed");
-    const dashboard = json(await invoke(["--home", dataDir, "dashboard-settings"], "webapp-control"), "Dashboard helper response");
+    const dashboard = json(await invoke(["--home", dataDir, "dashboard-settings"], "webapp-control", "检查控制面板网页资源"), "Dashboard helper response");
     if (dashboard.ok !== true || dashboard.result?.assets_ready !== true) throw new Error("Dashboard helper acceptance failed");
     const after = await identity(ctx, selected, before.commit);
     if (after.tree !== before.tree || after.branch !== before.branch) throw new Error("Git tree/branch changed during acceptance");
     stamp(selected.root, before);
     products(selected.root);
     await probe(ctx, selected, "complete");
-    return { ok: true, selected: source(selected) };
+    const actual = source(selected);
+    ctx.log("整体验收通过：源码和构建产物一致，隔离运行环境、启动器、配置工具与网页功能可用");
+    return { ok: true, selected: actual };
   }
   function candidate(selected) {
-    const actual = source(selected), initial = selection();
+    const actual = source(selected), current = selection();
+    if (current.selected.kind !== "package" && !same(current.selected, actual)) throw new Error("A different source kernel is active");
+    const initial = same(current.selected, actual) ? current : preparedSelections.get(actual.id) || current;
+    guard(initial);
     if (initial.selected.kind !== "package" && !same(initial.selected, actual)) throw new Error("A different source kernel is active");
     return { actual, initial };
+  }
+
+  async function official(ctx, pinned) {
+    for (const [ref, expected] of [[`refs/tags/${pinned.version}`, pinned.tag], ["FETCH_HEAD", pinned.tag],
+      ["FETCH_HEAD^{commit}", pinned.commit], [`refs/tags/${pinned.version}^{commit}`, pinned.commit]]) {
+      if ((await ctx.git(["rev-parse", "--verify", ref])).trim() !== expected) throw new Error(`Official Git identity mismatch: ${ref}`);
+    }
+    const tree = (await ctx.git(["rev-parse", "--verify", "FETCH_HEAD^{tree}"])).trim();
+    if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("Invalid fetched Git tree");
+    return tree;
+  }
+  // Only a real source tree qualifies; a site-packages install has no project files.
+  function localSource(selected) {
+    return optional(path.join(selected.root, "pyproject.toml"))?.isFile() &&
+      optional(path.join(selected.root, "hermes_cli", "main.py"))?.isFile() ? selected.root : null;
+  }
+  // Builds the same shallow checkout as a full download, but takes file contents from the local tree:
+  // the network supplies the commit and directory listing, plus only the files that differ or are absent.
+  async function adopt(ctx, selected, from, pinned, signal) {
+    ctx.log(`使用本地已有的 Hermes 源码：正在复制到独立构建目录（来源：${from}；不复用旧仓库历史和依赖环境）`);
+    await cp(from, selected.root, { recursive: true, verbatimSymlinks: true,
+      filter: item => { signal?.throwIfAborted(); return item === from || !LOCAL_SKIP.has(path.basename(item)); } });
+    ctx.log("本地源码复制完成，正在初始化独立源码仓库");
+    await ctx.git(["init", "--quiet", "."]);
+    await ignoreFileMode(ctx);
+    // A background repack must not race the checks below.
+    await ctx.git(["config", "--local", "gc.auto", "0"]);
+    await ctx.git(["remote", "add", "origin", ORIGIN]);
+    ctx.log(`联网核对官方源码 ${pinned.version}：获取版本信息和文件清单，不重复下载一致的文件`);
+    await ctx.git(["fetch", "--depth", "1", "--filter=blob:none", "--no-tags", "origin", `refs/tags/${pinned.version}:refs/tags/${pinned.version}`]);
+    const tree = await official(ctx, pinned);
+    ctx.log("官方版本和文件清单核对通过，正在比对本地可复用文件");
+    await ctx.git(["symbolic-ref", "HEAD", "refs/heads/release"]);
+    await ctx.git(["add", "--all", "."]);
+    // Fetches the differing/absent files in one request, rewrites them and drops files the release does not track.
+    ctx.log("正在联网补齐缺失或不一致的文件，并还原为官方版本；此步骤可能需要较长时间");
+    await ctx.git(["reset", "--hard", "--quiet", pinned.commit]);
+    ctx.log("文件补齐完成，正在移除清单外文件并核对源码完整性");
+    await ctx.git(["clean", "-fdx", "--quiet"]);
+    await ordinary(ctx);
+    await ctx.git(["rev-list", "--objects", "--quiet", "HEAD"]);
+    ctx.log("本地源码复用完成，官方源码文件已补齐");
+    return tree;
+  }
+  // Leave an ordinary shallow repository: later updates must not depend on on-demand file downloads.
+  async function ordinary(ctx) {
+    for (const [key, value] of PARTIAL_KEYS) {
+      await ctx.git(["config", "--local", key, value]);
+      await ctx.git(["config", "--local", "--unset-all", key]);
+    }
+  }
+  async function retried(ctx, signal, what, action) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await action(); } catch (error) {
+        // Cancellation and a changed selection are not network trouble.
+        signal?.throwIfAborted();
+        ctx.check();
+        if (attempt === FETCH_ATTEMPTS) {
+          ctx.log(`${what}连续 ${FETCH_ATTEMPTS} 次没有下载成功，请检查网络或代理后再构建`);
+          throw error;
+        }
+        const seconds = Math.ceil(retryDelayMs * attempt / 1000);
+        ctx.log(`${what}下载中断，${seconds} 秒后重试（第 ${attempt + 1}/${FETCH_ATTEMPTS} 次）`);
+        await delay(retryDelayMs * attempt, undefined, { signal }).catch(() => signal.throwIfAborted());
+      }
+    }
+  }
+  // Lists what the release needs but the repository lacks, without downloading anything.
+  async function absent(ctx, commit) {
+    const listed = await ctx.git(["rev-list", "--objects", "--missing=print", commit]);
+    return listed.split("\n").filter(line => line.startsWith("?")).map(line => {
+      const id = line.slice(1).trim();
+      if (!/^[a-f0-9]{40}$/.test(id)) throw new Error("Invalid missing Git object id");
+      return id;
+    });
+  }
+  async function download(ctx, pinned, signal) {
+    await ctx.git(["init", "--quiet", "."]);
+    await ignoreFileMode(ctx);
+    await ctx.git(["config", "--local", "gc.auto", "0"]);
+    await ctx.git(["remote", "add", "origin", ORIGIN]);
+    ctx.log(`下载官方源码 ${pinned.version}：先取版本信息和文件清单`);
+    // One release only: the full history is about 1.5 GB and timed out on slow links.
+    await retried(ctx, signal, "版本信息和文件清单", () => ctx.git(["fetch", "--depth", "1", "--filter=blob:none", "--no-tags",
+      "origin", `refs/tags/${pinned.version}:refs/tags/${pinned.version}`], { config: STALL }));
+    const tree = await official(ctx, pinned);
+    const wanted = await absent(ctx, pinned.commit), total = Math.ceil(wanted.length / FETCH_BATCH);
+    ctx.log(`共 ${wanted.length} 个文件，分 ${total} 批下载；中断时只重下当前这一批`);
+    for (let index = 0; index < total; index++) {
+      const what = `第 ${index + 1}/${total} 批`;
+      ctx.log(`下载官方源码：${what}`);
+      // The same request git itself sends for on-demand files; "noop" stops the server assuming they are already here.
+      await retried(ctx, signal, what, () => ctx.git(["fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+        "--filter=blob:none", "origin", ...wanted.slice(index * FETCH_BATCH, (index + 1) * FETCH_BATCH)],
+      { config: [...STALL, "fetch.negotiationAlgorithm=noop"], context: `下载官方源码文件：${what}` }));
+    }
+    const left = await absent(ctx, pinned.commit);
+    if (left.length) throw new Error(`Official source is still missing ${left.length} files after download`);
+    ctx.log("官方源码文件下载完成，正在写入构建目录并核对完整性");
+    await ordinary(ctx);
+    await ctx.git(["checkout", "-b", "release", pinned.commit]);
+    await ctx.git(["rev-list", "--objects", "--quiet", "HEAD"]);
+    ctx.log("官方源码已就绪");
+    return tree;
   }
 
   async function prepare(options = {}) {
     options.signal?.throwIfAborted();
     const initial = selection();
-    if (initial.selected.kind !== "package" || initial.identity !== null) throw new Error("Bootstrap requires the package selection with no active source");
-    const pinned = baseline();
+    if (initial.selected.kind !== "package" || (initial.identity !== null && !initial.snapshot?.recoverable)) {
+      throw new Error("Bootstrap requires the package selection with no active source, or a selection whose source is gone");
+    }
+    const pinned = baseline(initial.selected, options.log);
     directory(dataDir);
     if (!optional(kernels)) {
       try { mkdirSync(kernels); } catch (error) { if (error.code !== "EEXIST") throw error; }
@@ -367,37 +566,49 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
     mkdirSync(root);
     const selected = { kind: "source", id, root, launcher: path.join(root, ".hermes", "bin", "hermes") };
     const ctx = job(initial, selected, options);
-    ctx.log(`Preparing permanent kernel generation ${id}; failures retain ${generationDir}`);
+    ctx.log(`正在准备独立的内核源码与运行环境；构建目录：${generationDir}（失败时保留此目录供排查）`);
+    ctx.log("正在检查构建用 Python、SSL 与 SQLite");
     await health(ctx);
-    await ctx.git(["init", "--quiet", "."]);
-    await ignoreFileMode(ctx);
-    await ctx.git(["remote", "add", "origin", ORIGIN]);
-    await ctx.git(["fetch", "--no-tags", "origin", `refs/tags/${pinned.version}:refs/tags/${pinned.version}`]);
-    for (const [ref, expected] of [[`refs/tags/${pinned.version}`, pinned.tag], ["FETCH_HEAD", pinned.tag],
-      ["FETCH_HEAD^{commit}", pinned.commit], [`refs/tags/${pinned.version}^{commit}`, pinned.commit]]) {
-      if ((await ctx.git(["rev-parse", "--verify", ref])).trim() !== expected) throw new Error(`Official Git identity mismatch: ${ref}`);
+    ctx.log("构建工具检查通过");
+    const from = localSource(initial.selected);
+    let tree = null;
+    if (from) {
+      try {
+        tree = await adopt(ctx, selected, from, pinned, options.signal);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        ctx.check();
+        ctx.log(`本地源码没能用上（${error?.message || error}），改为下载官方源码`);
+        // Only the directory created above for this attempt; nothing else has ever lived in it.
+        rmSync(root, { recursive: true, force: true });
+        mkdirSync(root);
+      }
     }
-    const tree = (await ctx.git(["rev-parse", "--verify", "FETCH_HEAD^{tree}"])).trim();
-    if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("Invalid fetched Git tree");
-    await ctx.git(["checkout", "-b", "release", pinned.commit]);
+    if (tree === null) tree = await download(ctx, pinned, options.signal);
     await ctx.git(["config", "--local", "branch.release.remote", "origin"]);
     await ctx.git(["config", "--local", "branch.release.merge", "refs/heads/release"]);
     const checked = await identity(ctx, selected, pinned.commit);
     if (checked.tree !== tree || checked.branch !== "release") throw new Error("Checked out release tree does not match FETCH_HEAD");
+    ctx.log("源码版本与完整性核对通过，正在通过官方安装器安装隔离运行环境及依赖；下载和安装进度如下");
     await ctx.exec(bootstrapPython, ["-B", "-m", "pm.cli", "install"], 30 * 60 * 1000);
+    ctx.log("隔离运行环境安装步骤完成，正在核验依赖、启动器与源码一致性");
     const actual = source(selected);
     await probe(ctx, actual, "pm");
     await identity(ctx, actual, pinned.commit);
+    ctx.log("隔离运行环境验收通过，源码与依赖已准备就绪");
+    preparedSelections.set(actual.id, initial);
     return actual; // No completion, adapter, publication, or service operation here.
   }
   async function complete(selected, options = {}) {
     const { actual, initial } = candidate(selected), ctx = job(initial, actual, options);
+    ctx.log("构建前检查：正在核对源码和隔离运行环境");
     await health(ctx);
     await ignoreFileMode(ctx);
     const before = await identity(ctx, actual);
     await probe(ctx, actual, "pm");
-    ctx.log("Running official source completion; caller must hold the maintenance window (config/skills migrations may occur)");
+    ctx.log("构建前检查通过，正在通过官方流程构建终端和网页界面，并同步配置与技能（可能执行数据迁移，需保持维护窗口）；官方进度如下");
     await ctx.exec(bootstrapPython, ["-I", "-B", path.join(actual.root, "hermes_cli", "source_completion.py"), "--source", actual.root], 30 * 60 * 1000);
+    ctx.log("终端、网页界面及配置与技能同步步骤完成，正在核对构建结果");
     await identity(ctx, actual, before.commit);
     return acceptance(ctx, actual);
   }
@@ -411,5 +622,19 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run })
     const { actual, initial } = candidate(selected), ctx = job(initial, actual, options);
     await ignoreFileMode(ctx);
   }
-  return { prepare, complete, verify, prepareUpdate };
+  async function diagnose(purpose, action, options) {
+    try { return await action(); }
+    catch (error) {
+      try {
+        if (typeof options?.log === "function") options.log(`${purpose}失败：${error?.message || error}`, "stderr");
+      } catch { /* 日志写入失败不能覆盖原始错误。 */ }
+      throw error;
+    }
+  }
+  return {
+    prepare: options => diagnose("准备独立内核", () => prepare(options), options),
+    complete: (selected, options) => diagnose("完成内核构建", () => complete(selected, options), options),
+    verify: (selected, options) => diagnose("内核验收", () => verify(selected, options), options),
+    prepareUpdate: (selected, options) => diagnose("准备内核更新", () => prepareUpdate(selected, options), options),
+  };
 }

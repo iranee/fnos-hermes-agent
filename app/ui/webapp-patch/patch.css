@@ -494,19 +494,42 @@ html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] > :not([dat
   }
 }
 
-/* v0.23.1 chat/sidebar：沿用官方 260px 侧栏、图标和主题，只扩大手机常用入口。
-   顶部导航独立限高；原 sessions scroller / 空态与底部 profile-rail 不互相覆盖。 */
+/* v0.23.1 chat/sidebar：沿用官方 260px 侧栏、图标和主题。
+   手机顶部导航收紧到 36px，保留 titlebar 占位；原 sessions scroller / 空态与底部 profile-rail 不动。 */
 @media (max-width: 639.98px) {
   html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > [data-slot="sidebar-group"] {
     min-height: 0;
     max-height: 50%;
+    padding-top: calc(var(--titlebar-height) + 2px);
+    padding-bottom: 4px;
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] [data-sidebar="menu-button"] {
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > [data-slot="sidebar-group"] > [data-slot="sidebar-group-content"] > [data-slot="sidebar-menu"] {
+    gap: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > [data-slot="sidebar-group"] [data-sidebar="menu-button"] {
+    box-sizing: border-box;
     min-width: 44px;
-    min-height: 44px;
+    height: 36px;
+    min-height: 36px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    touch-action: manipulation;
+  }
+  /* SearchField 无专用 slot：只匹配 sessions scroller 紧邻的直接子项，不按翻译文本识别。 */
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > div:has(> div > input[type="text"]):has(+ [data-sessions-mode]) {
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > div:has(> div > input[type="text"]):has(+ [data-sessions-mode]) > div > input[type="text"] {
+    height: 32px;
+    min-height: 32px;
+    padding-top: 0;
+    padding-bottom: 0;
     touch-action: manipulation;
   }
   /* SidebarBlankState：min-h-0 的 grid 在极短屏仍需自行滚动，不能把新建项目画到底栏上。 */

@@ -40,7 +40,9 @@ export function compareVersions(a, b) {
  */
 export function pickFpkDownloadUrl(assets, arch = process.arch) {
   if (!Array.isArray(assets)) return "";
-  const fpks = assets.filter(a => /\.fpk$/i.test(a?.name || "") && a.browser_download_url);
+  const fpks = assets.filter(a => /\.fpk$/i.test(a?.name || "") && a.browser_download_url &&
+    !/(?:^|[_\-.])(upgrade|lite)(?:[_\-.]|$)/i.test(a.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const archOf = a => {
     const suffix = /_(x86_64|amd64|arm64)\.fpk$/i.exec(a.name)?.[1].toLowerCase() || "";
     return suffix === "amd64" ? "x86_64" : suffix;
@@ -91,11 +93,12 @@ async function githubToken(credentials) {
   return /^[\x21-\x7e]{1,4096}$/.test(value) ? value : null;
 }
 
-export async function checkLatestVersion(networkProxy, { credentials } = {}) {
+export async function checkLatestVersion(networkProxy, { credentials, log = () => {} } = {}) {
   // 固定 stable 渠道（原 VERSION_MAP 渠道映射无实际消费方，已移除，
   // 响应中的 channel 字段保留以维持契约不变）
   const channel = "stable";
   let authenticated = false;
+  let tokenConfigured = false;
 
   try {
     if (typeof networkProxy?.fetch !== "function") throw new Error("网络组件未初始化，请检查统一代理配置");
@@ -103,6 +106,7 @@ export async function checkLatestVersion(networkProxy, { credentials } = {}) {
     const GITHUB_REPO = process.env.GITHUB_REPO || "iranee/fnos-hermes-agent";
     const token = await githubToken(credentials);
     authenticated = token !== null;
+    tokenConfigured = authenticated;
     const GH_HEADERS = {
       "Accept": "application/vnd.github+json",
       "User-Agent": "fnos-hermes-agent"
@@ -116,6 +120,7 @@ export async function checkLatestVersion(networkProxy, { credentials } = {}) {
         const response = await send({ ...GH_HEADERS, Authorization: `Bearer ${token}` });
         if (response.status !== 401) return response;
         authenticated = false;
+        log("[版本检查] GitHub API 401：Token 认证未通过，使用无 Token 请求重试");
         return await send(GH_HEADERS);
       } catch { throw new Error("网络组件请求失败，请检查统一代理配置"); }
     }
@@ -193,7 +198,7 @@ export async function checkLatestVersion(networkProxy, { credentials } = {}) {
   } catch (e) {
     return {
       ok: false,
-      error: e.rateLimited && !authenticated ? `${e.message}（匿名查询；在 WebApp 设置 GitHub Token 后可提高额度）` : e.message,
+      error: e.rateLimited && !tokenConfigured ? `${e.message}（请稍后再试，或在 WebApp 设置 GitHub Token 提高额度）` : e.message,
       channel: channel,
       ...(e.upstreamStatus ? { authenticated } : {}),
       ...(e.upstreamStatus ? { upstreamStatus: e.upstreamStatus, rateLimited: e.rateLimited } : {}),
@@ -240,14 +245,15 @@ export function createUpdateChecker({ appDir, log, cacheFile, networkProxy, cred
         forcedAt.push(now());
       }
 
-      const result = await checkLatestVersion(networkProxy, { credentials });
+      const result = await checkLatestVersion(networkProxy, { credentials, log });
 
       if (result.ok) {
-        // 只有成功结果才写入缓存（lastResult/cachedAt）
+        const shouldLog = !lastResult || lastResult.latest !== result.latest || lastError !== null;
+        // 只有成功结果才写入缓存（lastResult/cachedAt），重复成功只静默日志，不省略查询或缓存刷新。
         lastResult = result;
         lastError = null;
         cachedAt = now();
-        log(`[版本检查] 应用包最新版本：v${result.latest}（${result.authenticated ? "认证" : "匿名"}查询）`);
+        if (shouldLog) log(`[版本检查] 已发布应用包版本 v${result.latest}`);
       } else {
         lastError = result.error;
         log(`[版本检查] 失败：${result.error}`);

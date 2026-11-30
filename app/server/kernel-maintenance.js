@@ -3,7 +3,7 @@ import { WebappError } from "./webapp-runtime.js";
 
 export function createKernelMaintenance({ drain, inspectGateway, inspectDashboard, control,
   stopGateway, startGateway, dashboard, gatewayHealthy, webappHealthy,
-  stopping = () => false, waitMs = 60000, pollMs = 600 }) {
+  stopping = () => false, kernelMissing = () => false, waitMs = 60000, pollMs = 600 }) {
   let active = false;
   function inspect(read) {
     const state = read();
@@ -40,6 +40,8 @@ export function createKernelMaintenance({ drain, inspectGateway, inspectDashboar
     try {
       if (!snapshot || stopping() || options.signal?.aborted) return;
       if (Object.hasOwn(options, "selected") && !options.selected) throw new WebappError("Kernel selection is unavailable; refusing to restore a different kernel", 409);
+      // Nothing was running and no setting was read; the monitor's periodic check starts services.
+      if (snapshot.kernelMissing) return;
       await restore(snapshot, options);
     } finally { active = false; }
   }
@@ -52,6 +54,10 @@ export function createKernelMaintenance({ drain, inspectGateway, inspectDashboar
       if (stopping()) throw new WebappError("Monitor is shutting down");
       const gateway = inspect(inspectGateway);
       const dashboardRunning = inspect(inspectDashboard);
+      // The settings helper imports the kernel itself, so it cannot run without one.
+      if (!gateway && !dashboardRunning && kernelMissing()) {
+        return { gateway: false, dashboard: false, webappEnabled: null, kernelMissing: true };
+      }
       const config = await control("settings");
       if (typeof config.enabled !== "boolean" || config.error) throw new WebappError(config.error || "Cannot read WebApp enablement");
       snapshot = { gateway, dashboard: dashboardRunning, webappEnabled: config.enabled };

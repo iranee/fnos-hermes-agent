@@ -1,11 +1,15 @@
 import argparse
+import base64
 import contextlib
 import copy
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import socket
 import sys
 from urllib.parse import urlsplit
 
@@ -55,18 +59,18 @@ def source_kernel_root():
         selected = Path(os.environ.get("FNOS_KERNEL_ROOT", ""))
         if not data.is_absolute() or data == Path(data.anchor) or not selected.is_absolute():
             raise ValueError("DATA_DIR and FNOS_KERNEL_ROOT must be explicit absolute directories")
-        expected = data / "kernels" / kernel_id / "src"
+        # Never trust FNOS_KERNEL_ROOT as a boundary; a source kernel lives under DATA only.
+        expected = data / ".hermes-src" / kernel_id / "src"
         for directory in (data, expected.parent.parent, expected.parent, expected):
             if directory.is_symlink() or not directory.is_dir():
                 raise ValueError(f"Not a real source kernel directory: {directory}")
-        # DATA's ancestors may be host mount aliases; nothing below DATA may redirect.
-        real_root = data.resolve(strict=True) / "kernels" / kernel_id / "src"
+        real_root = data.resolve(strict=True) / ".hermes-src" / kernel_id / "src"
         if expected.resolve(strict=True) != real_root:
-            raise ValueError("Source kernel escapes DATA_DIR")
+            raise ValueError("Source kernel escapes its kernel store")
         for root in (selected, Path(get_project_root())):
             if (root not in (expected, real_root) or root.is_symlink() or not root.is_dir()
                     or root.resolve(strict=True) != real_root):
-                raise ValueError("Project root and FNOS_KERNEL_ROOT must match DATA_DIR/kernels/FNOS_KERNEL_ID/src")
+                raise ValueError("Project root and FNOS_KERNEL_ROOT must match .hermes-src/FNOS_KERNEL_ID/src")
         return real_root
     except (OSError, ValueError, RuntimeError) as exc:
         raise ControlError(f"Invalid source kernel selection; refusing package fallback ({exc})") from exc
@@ -179,6 +183,9 @@ def dashboard_assets_ready():
 
     root = get_project_root()
     dist = root / "hermes_cli" / "web_dist"
+    if not (root / ".fnos-runtime.json").is_file():
+        # A kernel found on the device without a package receipt has no file list to compare.
+        return (dist / "index.html").is_file()
     try:
         receipt = json.loads((root / ".fnos-runtime.json").read_text(encoding="utf-8"))
         files = receipt["dashboard"]["files"]
@@ -214,10 +221,285 @@ def drop_public_urls(config):
     changed = False
     for section in ("webapp", "dashboard"):
         value = config.get(section)
+        # 外部访问开启时，WebApp 的公开地址是用户有意保留的反代地址。
+        if section == "webapp" and isinstance(value, dict) and external_host(value.get("host")):
+            continue
         if isinstance(value, dict) and "public_url" in value:
             value.pop("public_url")
             changed = True
     return changed
+
+
+def wildcard_host(value):
+    if not isinstance(value, str):
+        return False
+    host = value.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
+
+
+def specific_host(value):
+    # 与官方 gateway.webapp_listener._specific_address 的 IPv4 部分一致：一块网卡能持有的单个地址。
+    if not isinstance(value, str):
+        return ""
+    try:
+        address = ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        return ""
+    if (address.is_loopback or address.is_unspecified or address.is_multicast or address.is_reserved
+            or address in THIS_NETWORK):
+        return ""
+    return str(address)
+
+
+def external_host(value):
+    return wildcard_host(value) or bool(specific_host(value))
+
+
+def host_assigned(host):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind((host, 0))
+        return True
+    except OSError:
+        return False
+
+
+def specific_host_supported():
+    # 0.23.4 起官方监听才接受单个本机地址，旧内核会把它当成无效配置并关掉 WebApp。
+    try:
+        from gateway import webapp_listener
+    except ImportError:
+        return False
+    return hasattr(webapp_listener, "loopback_companion")
+
+
+def external_bind(host):
+    specific = specific_host(host)
+    if specific:
+        return {"external": True, "host": specific, "host_available": host_assigned(specific)}
+    return {"external": wildcard_host(host)}
+
+
+BASIC_AUTH_ENV = {"username": "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
+                  "password_hash": "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
+                  "password": "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"}
+BASIC_AUTH_PLUGIN_KEYS = {"basic", "dashboard_auth/basic"}
+
+
+def basic_auth_block(config):
+    dashboard = config.get("dashboard")
+    if dashboard is None:
+        return {}
+    if not isinstance(dashboard, dict):
+        raise ValueError("dashboard configuration must be a mapping")
+    basic = dashboard.get("basic_auth")
+    if basic is None:
+        return {}
+    if not isinstance(basic, dict):
+        raise ValueError("dashboard.basic_auth configuration must be a mapping")
+    return basic
+
+
+def basic_auth_text(basic, key):
+    value = basic.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def basic_auth_env():
+    return sorted(name for name in BASIC_AUTH_ENV.values() if os.environ.get(name, "").strip())
+
+
+def hash_sign_in_password(password):
+    # 与官方 plugins.dashboard_auth.basic.hash_password 相同的格式和参数，校验时参数取自字符串本身。
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32, maxmem=0)
+    return "scrypt$16384$8$1$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(derived).decode()
+
+
+def sign_in_password_matches(password, stored):
+    # 同一个密码再保存一次不换盐：换了就算配置有变，网关会白白重启一次。只认本文件生成的参数。
+    prefix = "scrypt$16384$8$1$"
+    if not isinstance(stored, str) or not stored.startswith(prefix):
+        return False
+    try:
+        salt, derived = (base64.b64decode(part, validate=True) for part in stored[len(prefix):].split("$"))
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=len(derived), maxmem=0)
+    except ValueError:
+        return False
+    return secrets.compare_digest(actual, derived)
+
+
+def external_settings(home):
+    from hermes_cli.config import require_readable_config_before_write
+
+    try:
+        config = require_readable_config_before_write(home / "config.yaml")
+        webapp = config.get("webapp", {})
+        if not isinstance(webapp, dict):
+            raise ValueError("webapp configuration must be a mapping")
+        basic = basic_auth_block(config)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        raise ControlError("Existing config.yaml is unreadable or invalid; file preserved", 409) from exc
+    public_url = webapp.get("public_url")
+    bind = external_bind(webapp.get("host"))
+    return {"enabled": bind["external"],
+            "host": bind.get("host") or ("0.0.0.0" if bind["external"] else ""),
+            "host_available": bind.get("host_available", True),
+            "host_supported": specific_host_supported(),
+            "webapp_enabled": webapp.get("enabled") is True,
+            "username": os.environ.get(BASIC_AUTH_ENV["username"], "").strip() or basic_auth_text(basic, "username"),
+            "password_set": bool(os.environ.get(BASIC_AUTH_ENV["password_hash"], "").strip()
+                                 or os.environ.get(BASIC_AUTH_ENV["password"], "").strip()
+                                 or basic_auth_text(basic, "password_hash") or basic_auth_text(basic, "password")),
+            "env_managed": bool(basic_auth_env()),
+            "public_url": public_url.strip() if isinstance(public_url, str) else ""}
+
+
+def configure_external(home, payload):
+    from hermes_cli.config import require_readable_config_before_write, atomic_config_replace
+
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be boolean")
+    username = payload.get("username", "")
+    password = payload.get("password", "")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise ValueError("username and password must be text")
+    username = username.strip()
+    host = payload.get("host", "")
+    if not isinstance(host, str):
+        raise ValueError("host must be text")
+    host = host.strip()
+    path = home / "config.yaml"
+    config = require_readable_config_before_write(path)
+    before = copy.deepcopy(config)
+    webapp = config.get("webapp", {})
+    if not isinstance(webapp, dict):
+        raise ValueError("webapp configuration must be a mapping")
+    webapp = dict(webapp)
+    if not enabled:
+        # 只收回监听地址，登录账号保留，下次开启不用重填。
+        if external_host(webapp.get("host")):
+            webapp["host"] = "127.0.0.1"
+            webapp.pop("public_url", None)
+            config["webapp"] = webapp
+    else:
+        basic = dict(basic_auth_block(config))
+        if basic_auth_env():
+            if username or password:
+                raise ControlError("Sign-in account is set by HERMES_DASHBOARD_BASIC_AUTH_* in .env; change it there and leave these fields empty", 409)
+            current = external_settings(home)
+            if not current["username"] or not current["password_set"]:
+                raise ControlError("Sign-in account in .env is incomplete; set both the username and the password there", 409)
+        else:
+            if username:
+                if not re.fullmatch(r"[^\s\x00-\x1f\x7f]{1,64}", username):
+                    raise ValueError("Sign-in username must be 1 to 64 characters without spaces")
+                basic["username"] = username
+            if not basic_auth_text(basic, "username"):
+                raise ValueError("External access needs a sign-in username; enter one and save again")
+            if password:
+                if not 8 <= len(password) <= 256:
+                    raise ValueError("Sign-in password must be 8 to 256 characters long")
+                if not sign_in_password_matches(password, basic.get("password_hash")):
+                    basic["password_hash"] = hash_sign_in_password(password)
+                basic.pop("password", None)
+            if not basic_auth_text(basic, "password_hash") and not basic_auth_text(basic, "password"):
+                raise ValueError("External access needs a sign-in password; enter one and save again")
+            # 固定签名密钥，网关重启后已登录的浏览器不用重新登录。
+            if not basic_auth_text(basic, "secret"):
+                basic["secret"] = secrets.token_urlsafe(32)
+            if not isinstance(config.get("dashboard"), dict):
+                config["dashboard"] = {}
+            config["dashboard"]["basic_auth"] = basic
+        plugins = config.get("plugins")
+        disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
+        if isinstance(disabled, list) and any(name in BASIC_AUTH_PLUGIN_KEYS for name in disabled):
+            plugins["disabled"] = [name for name in disabled if name not in BASIC_AUTH_PLUGIN_KEYS]
+        port = webapp.get("port", 9120)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            port = 9120
+        current = webapp.get("host")
+        if host and not wildcard_host(host):
+            target = specific_host(host)
+            if not target:
+                raise ValueError("External address must be an IPv4 address of this machine")
+            if target != specific_host(current):
+                if not specific_host_supported():
+                    raise ControlError("This Hermes version cannot open external access on one address only; update Hermes or choose all network interfaces", 409)
+                if not host_assigned(target):
+                    raise ValueError("External address is not assigned to this machine")
+                webapp["host"] = target
+        elif host:
+            if not wildcard_host(current):
+                webapp["host"] = "0.0.0.0"
+        elif not external_host(current):
+            webapp["host"] = "0.0.0.0"
+        webapp["port"] = port
+        config["webapp"] = webapp
+    changed = config != before
+    if changed:
+        assert_idle(home)
+        atomic_config_replace(path, config)
+    return {"changed": changed}
+
+
+def packaged_kernel_root():
+    if 'FNOS_PACKAGE_ROOT' not in os.environ:
+        return Path(os.environ['APP_DIR']) / 'hermes-src'
+    # The panel already chose where the kernel lives; it only has to contain the code.
+    selected = Path(os.environ['FNOS_PACKAGE_ROOT'])
+    if not selected.is_absolute() or not (selected / 'hermes_cli').is_dir():
+        raise ControlError(f'Selected Hermes kernel has no hermes_cli: {selected}')
+    return selected
+
+
+def runtime_release_date(root, info, release_date):
+    if info.source != "git":
+        return release_date
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import yaml
+        from hermes_cli.config import get_config_path, _expand_env_vars, _merge_managed_overlay
+        from hermes_cli.source_check import _git_stdout
+        from hermes_cli.update_channel import resolve_update_channel
+
+        if os.environ.get("HERMES_CONFIG_BACKEND", "file") != "file":
+            return None
+        try:
+            raw = Path(get_config_path()).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw = ""
+        # Config loaders create backups even on read paths; version probes must not write.
+        config = yaml.safe_load(raw)
+        if config is None:
+            config = {}
+        if not isinstance(config, dict):
+            return None
+        config, _ = _merge_managed_overlay(_expand_env_vars(config))
+        if resolve_update_channel(config=config, project_root=root) != "main":
+            return release_date
+        if not isinstance(info.commit, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", info.commit):
+            return None
+        stamp = _git_stdout(["show", "-s", "--format=%ct", info.commit + "^{commit}"], cwd=root)
+        if not stamp or not stamp.isdigit() or int(stamp) <= 0:
+            return None
+        day = datetime.fromtimestamp(int(stamp), ZoneInfo("Asia/Shanghai"))
+        return f"{day.year}.{day.month}.{day.day}"
+    except (ImportError, OSError, ValueError, OverflowError):
+        return None
+    except yaml.YAMLError:
+        return None
 
 
 def runtime_version():
@@ -226,13 +508,14 @@ def runtime_version():
 
     source = source_kernel_root()
     expected = (Path(os.environ["FNOS_KERNEL_ROOT"]) if source is not None
-                else Path(os.environ["APP_DIR"]) / "hermes-src")
+                else packaged_kernel_root())
     if Path(hermes_cli.__file__).resolve().parent.parent != expected.resolve(strict=True):
         raise ControlError("Version module does not belong to the selected Hermes runtime")
     info = get_version_info()
     if info.source == "git" and not (expected / ".git").exists():
         raise ControlError("Version identity refers to a different checkout")
-    return {"version": info.display_version, "releaseDate": getattr(hermes_cli, "__release_date__", None),
+    release_date = runtime_release_date(expected, info, getattr(hermes_cli, "__release_date__", None))
+    return {"version": info.display_version, "releaseDate": release_date,
             "commit": info.commit, "root": str(expected)}
 
 
@@ -307,7 +590,7 @@ def configure_default(home):
     config, managed, effective = documents
     blocks = [document.get("webapp", {}) for document in documents]
     if any("enabled" in block for block in blocks):
-        return {"changed": False}
+        return {"changed": False, **external_bind(effective.get("webapp", {}).get("host"))}
     address = effective.get("webapp", {})
     if (address.get("host", "127.0.0.1") != "127.0.0.1"
             or type(address.get("port", 9120)) is not int or address.get("port", 9120) != 9120
@@ -326,7 +609,7 @@ def configure_default(home):
             updated.setdefault(key, value)
     config["webapp"] = updated
     atomic_config_replace(home / "config.yaml", config)
-    return {"changed": True}
+    return {"changed": True, "external": False}
 
 
 def execute(home, action, payload):
@@ -393,11 +676,15 @@ def execute(home, action, payload):
         updated = dict(previous)
         updated["enabled"] = enabled
         if enabled:
-            updated.pop("public_url", None)
             port = payload.get("port", 9120)
             if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
                 raise ValueError("Invalid WebApp port")
-            updated.update(host="127.0.0.1", port=port)
+            if external_host(previous.get("host")):
+                # 外部访问已开启：启动 WebApp 不改回本机监听，也不删反代地址。
+                updated["port"] = port
+            else:
+                updated.pop("public_url", None)
+                updated.update(host="127.0.0.1", port=port)
         dashboard = config.get("dashboard")
         dashboard_changed = enabled and isinstance(dashboard, dict) and "public_url" in dashboard
         changed = previous != updated or dashboard_changed
@@ -420,7 +707,8 @@ def execute(home, action, payload):
             raise ControlError("Existing config.yaml is unreadable or invalid; file preserved", 409) from exc
         settings = webapp_settings(home)
         error = settings.reason or ""
-        if gate_engaging_url(settings.public_url or ""):
+        external = external_host(settings.host)
+        if not external and gate_engaging_url(settings.public_url or ""):
             error = error or "A WebApp public URL is configured and would force a separate sign-in; restart Gateway to reset it"
         ready = assets_ready()
         if not ready and source_kernel_root() is not None:
@@ -434,7 +722,12 @@ def execute(home, action, payload):
                 pass
         return {"enabled": settings.enabled, "host": settings.host, "port": settings.port,
                 "public_url": settings.public_url or "", "error": error, "assets_ready": ready,
-                **metadata}
+                "external": external, "host_available": external_bind(settings.host).get("host_available", True),
+                "host_supported": specific_host_supported(), **metadata}
+    if action == "external-settings":
+        return external_settings(home)
+    if action == "external-configure":
+        return configure_external(home, payload)
     if action == "status":
         # PID discovery and control readiness are independent. Never clean stale
         # files on a status/idle read, or mistake a diagnostic PID for a reply.
@@ -459,14 +752,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True)
     parser.add_argument("action", choices=["version", "check", "configure", "configure-default", "idle", "settings", "status", "launch",
-                                            "dashboard-prepare", "dashboard-settings"])
+                                            "dashboard-prepare", "dashboard-settings",
+                                            "external-settings", "external-configure"])
     args = parser.parse_args()
     home = Path(args.home).resolve()
     os.environ["HERMES_HOME"] = str(home)
     try:
         from dotenv import load_dotenv
         load_dotenv(home / ".env", override=False)
-        payload = json.load(sys.stdin) if args.action == "configure" else {}
+        payload = json.load(sys.stdin) if args.action in ("configure", "external-configure") else {}
         if not isinstance(payload, dict):
             raise ValueError("JSON body must be an object")
         with contextlib.redirect_stdout(sys.stderr):

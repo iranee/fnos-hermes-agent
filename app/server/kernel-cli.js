@@ -50,7 +50,7 @@ const args = process.argv.slice(2);
 try {
   // fnos-proxy is application-scoped, not a native/profile command. It needs
   // only the private service socket, including when the selected kernel is broken.
-  const runtime = args[0] === "fnos-proxy" ? null : createKernelRuntime({
+  const runtime = ["fnos-proxy", "fnos-backup"].includes(args[0]) ? null : createKernelRuntime({
     appDir: process.env.APP_DIR, dataDir: process.env.DATA_DIR, varDir: process.env.VAR_DIR,
   });
   if (args[0] !== "update" && prefixedUpdate(args)) {
@@ -60,6 +60,9 @@ try {
   if (args[0] === "fnos-proxy") {
     const { runKernelProxyCli } = await import("./kernel-proxy-cli.js");
     process.exitCode = await runKernelProxyCli(args.slice(1), { varDir: process.env.VAR_DIR });
+  } else if (args[0] === "fnos-backup") {
+    const { runKernelBackupCli } = await import("./kernel-backup-cli.js");
+    process.exitCode = await runKernelBackupCli(args.slice(1), { varDir: process.env.VAR_DIR });
   } else if (args[0] === "update" && !informationalUpdate) {
     runtime.resolve();
     const { runKernelUpdateCli } = await import("./kernel-update-cli.js");

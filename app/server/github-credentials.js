@@ -178,7 +178,7 @@ export function createGitHubCredentials({ appDir, dataDir, networkProxy, log = (
       const resetParts = Object.fromEntries(new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit",
         day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(core.reset * 1000)).map(part => [part.type, part.value]));
       const resetText = `${resetParts.year}-${resetParts.month}-${resetParts.day} ${resetParts.hour}:${resetParts.minute}:${resetParts.second}`;
-      emit(onEvent, `GitHub ${result.authenticated ? "认证" : "匿名"}额度：限额 ${result.limit} 次/小时；已使用 ${result.used}；剩余 ${result.remaining}；重置 ${resetText}。`);
+      emit(onEvent, `GitHub 请求额度：限额 ${result.limit} 次/小时；已使用 ${result.used}；剩余 ${result.remaining}；重置 ${resetText}。`);
       return result;
     } catch {
       // requestJson rejects non-2xx, including 401; submitting a token is not

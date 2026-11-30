@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createStartupDeadline, STARTUP_TIMEOUT_MS } from "./startup-readiness.js";
 
@@ -51,6 +52,59 @@ export function createPythonControl({ python, home, env, runtime, log = () => {}
   };
 }
 
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
+// 新网关 API 始终仅供本机 Monitor 使用；旧外部密钥和地址只用于接管仍在运行的旧网关。
+export function createGatewayApiKeys({ keyFile, monitorToken, api, request = fetch }) {
+  // 运行中的网关接受哪一把密钥。Monitor 重启后接管的网关由 models() 探测后更正。
+  let current = monitorToken;
+  function stored() {
+    let entry;
+    try { entry = lstatSync(keyFile); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    if (!entry.isFile()) throw new WebappError("Gateway API key file is not a regular file; file preserved");
+    const key = readFileSync(keyFile, "utf8").trim();
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new WebappError("Gateway API key file is damaged; file preserved");
+    return key;
+  }
+  // 旧网关可能仅绑定某个本机地址；读取旧记录用于 Monitor 重启后的只读接管探测。
+  const hostFile = `${keyFile}.host`;
+  let bound;
+  function boundHost() {
+    if (bound === undefined) {
+      try { bound = readFileSync(hostFile, "utf8").trim(); } catch { bound = ""; }
+      if (!IPV4.test(bound)) bound = "";
+    }
+    return bound;
+  }
+  function launchEnv() {
+    current = monitorToken;
+    bound = "";
+    try { rmSync(hostFile, { force: true }); }
+    catch { /* 清理失败不阻断启动；本次健康探测仍固定使用回环地址。 */ }
+    return { API_SERVER_HOST: "127.0.0.1", API_SERVER_KEY: monitorToken };
+  }
+  function endpoint() {
+    const host = boundHost();
+    if (!host) return api;
+    const url = new URL(api);
+    url.hostname = host;
+    return url.href.replace(/\/$/, "");
+  }
+  async function models(timeoutMs) {
+    const call = key => request(`${endpoint()}/models`, { headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(timeoutMs) });
+    const response = await call(current);
+    if (response.status !== 401) return response;
+    let other = null;
+    try { other = current === monitorToken ? stored() : monitorToken; } catch { /* 文件有问题时按原结果返回 */ }
+    if (!other) return response;
+    await response.body?.cancel();
+    const retry = await call(other);
+    if (retry.ok) current = other;
+    return retry;
+  }
+  return { launchEnv, models };
+}
 
 function loopbackOrigin(value, port) {
   try {
@@ -64,13 +118,17 @@ function loopbackOrigin(value, port) {
   } catch { return null; }
 }
 
-async function probeWebapp(origin) {
+async function probeWebapp(origin, gated = false) {
   try {
     const response = await fetch(`${origin}/webapp/launch`, { redirect: "manual", signal: AbortSignal.timeout(3000) });
     await response.body?.cancel();
     // Official launch_page returns a public HTML handoff page before ticket
     // redemption. 401/403, a sign-in redirect, 404 and 503 are not that page.
-    return response.status === 200;
+    if (response.status === 200) return true;
+    // 外部访问开启后，未登录的请求会被带到官方登录页，这同样说明页面服务已就绪。
+    // 返回 "sign-in" 而不是 true：这是运行中的 WebApp 确实在要求登录的唯一低成本证据。
+    return gated === true && [302, 303, 307].includes(response.status)
+      && /\/login(?:\?|$)/.test(response.headers.get("location") || "") ? "sign-in" : false;
   } catch { return false; }
 }
 
@@ -87,7 +145,7 @@ async function probeWebappStopped(origin) {
 }
 
 export function createWebappRuntime({ control, startGateway, stopGateway, basePath, port = 9120,
-  onPid = () => {}, waitMs = STARTUP_TIMEOUT_MS, pollMs = 600, probe = probeWebapp,
+  waitGateway = async () => {}, onPid = () => {}, waitMs = STARTUP_TIMEOUT_MS, pollMs = 600, probe = probeWebapp,
   probeStopped = probeWebappStopped, now = () => Date.now() }) {
   const readiness = createStartupDeadline({ waitMs, now });
   let queue = Promise.resolve();
@@ -96,11 +154,12 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
   let settingsAt = 0;
   let statusAt = 0;
   let statusPending;
+  let signInAt = 0;
   let generation = 0;
   let settingsRequest = 0;
   let statusRequest = 0;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  function invalidate() { generation++; settingsAt = 0; statusAt = 0; statusPending = undefined; }
+  function invalidate() { generation++; settingsAt = 0; statusAt = 0; signInAt = 0; statusPending = undefined; }
   function serial(fn) {
     const pending = queue.then(async () => { invalidate(); try { return await fn(); } finally { invalidate(); } });
     queue = pending.catch(() => {});
@@ -141,13 +200,16 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     const pending = (async () => {
       let config = { enabled: null, assets_ready: null, version: null, build: null };
       let result;
+      let signIn = false;
       try {
         config = await settings(fresh);
         const live = validateLive(await control("status"));
         const serving = live.state === "serving";
         const origin = serving ? loopbackOrigin(live.url, port) : null;
         // A listener is running before HTTP is usable (503 gateway_not_ready).
-        const ready = serving && live.control_ready !== false && !!origin && await probe(origin) === true;
+        const probed = serving && live.control_ready !== false && !!origin && await probe(origin, config.external === true);
+        const ready = probed === true || probed === "sign-in";
+        signIn = probed === "sign-in" && config.external === true;
         const pending = live.state === "starting" || (serving && !ready);
         if (request === statusRequest && epoch === generation) {
           if (pending) readiness.observe(`${live.pid}:${live.gateway_starttime || ""}`);
@@ -176,6 +238,9 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
         statusCache = result;
         statusAt = Date.now();
       }
+      // 免票据入口只认刚发布的读取；任何一次读到不满足（包括过期请求的结果）都立即撤销。
+      if (!signIn || result.healthy !== true) signInAt = 0;
+      else if (statusCache === result) signInAt = statusAt;
       return result;
     })();
     statusPending = pending;
@@ -214,9 +279,9 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     const idle = await control("idle");
     if (idle?.idle !== true) throw new WebappError("Cannot verify whether Gateway is idle; no service was stopped", 409);
   }
-  async function restartRunning(live) {
+  async function restartRunning(live, { allowUnavailable = false } = {}) {
     validateLive(live);
-    if (live.state === "starting" || live.state === "unavailable" || (live.pid && live.control_ready === false)) {
+    if (live.state === "starting" || (live.state === "unavailable" && !allowUnavailable) || (live.pid && live.control_ready === false)) {
       throw new WebappError("Gateway is not ready for a safe restart", 409);
     }
     if (live.pid) {
@@ -305,16 +370,56 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     }
     return { ok: true, path: `${basePath}/webapp/webapp/launch`, hash: url.hash };
   }
+  const signInLink = () => ({ ok: true, path: `${basePath}/webapp/`, hash: "", signIn: true });
+  async function launchTarget() {
+    const result = await control("launch");
+    // 外部访问开启时由官方登录页把关：不签发免登录票据，直接进 WebApp，未登录会被带到登录页。
+    if (result?.sign_in === true && (await settings(true)).external === true) {
+      return { gated: true, link: signInLink() };
+    }
+    return { gated: false, link: launchLink(result) };
+  }
+  // 只读已发布的状态，不为此再起 Python。15 秒覆盖面板每 10 秒一次的状态轮询，与设置缓存同寿命。
+  function signInEntry() {
+    return signInAt && Date.now() - signInAt <= 15000 ? signInLink() : null;
+  }
+  // WebApp 监听地址和登录账号在网关启动时读取，改完要重启网关才生效。
+  async function setExternal(payload) {
+    let live;
+    try { live = await settledGateway(); }
+    catch (error) {
+      // 登录账号有问题时网关会报告 WebApp 不可用，这时仍要能改账号或关掉开关。
+      live = validateLive(await control("status"));
+      if (live.state !== "unavailable" || !live.pid || live.control_ready !== true) throw error;
+    }
+    if (live.pid) await assertIdle();
+    const result = await control("external-configure", payload);
+    if (typeof result?.changed !== "boolean") throw new WebappError("Gateway did not confirm the WebApp configuration write");
+    const config = await settings(true);
+    const restart = result.changed && !!live.pid;
+    if (restart) {
+      await restartRunning(live, { allowUnavailable: true });
+      if (config.enabled === true) await waitFor();
+      else await waitGateway();
+    }
+    const external = config.external === true;
+    return { ok: true, changed: result.changed, restarted: restart, external,
+      host: external ? (IPV4.test(config.host) && config.host !== "0.0.0.0" ? config.host : "0.0.0.0") : "",
+      host_available: config.host_available !== false, host_supported: config.host_supported === true };
+  }
   return {
     status,
     waitUntilHealthy: waitFor,
     stop: () => serial(stop),
     ensureRunning: () => serial(ensureRunning),
+    externalSettings: () => control("external-settings"),
+    signInEntry,
+    setExternal: payload => serial(() => setExternal(payload)),
     // 只调一次 Python：票据一次性且 60 秒有效，每个标签页进入前自己签发。
     launch: () => serial(async () => {
-      const link = launchLink(await control("launch"));
-      if (!await probe(`http://127.0.0.1:${port}`)) throw new WebappError("WebApp is still starting; retry shortly");
-      return link;
+      const target = await launchTarget();
+      if (!await probe(`http://127.0.0.1:${port}`, target.gated)) throw new WebappError("WebApp is still starting; retry shortly");
+      return target.link;
     }),
     restart: () => serial(async () => {
       await control("check");
@@ -328,7 +433,7 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     open: () => serial(async () => {
       let ready = await status(true);
       if (!ready.healthy) ready = (await ensureRunning()).webapp;
-      try { return launchLink(await control("launch")); }
+      try { return (await launchTarget()).link; }
       catch (error) {
         if (!error.signIn) throw error;
         const live = await settledGateway();

@@ -984,12 +984,12 @@ def run_real(payload, home):
                 if minimal is None:
                     config.atomic_config_replace(home / "config.yaml", document)
                 else:
-                    from utils import _atomic_write, _preserve_file_mode
+                    from utils.files import _atomic_write, preserve_file_mode
                     path = home / "config.yaml"
                     config.require_readable_config_before_write(path)
                     check_files(home, expected)
                     _atomic_write(path, lambda stream: stream.write(minimal), prefix=".config_",
-                                  binary=True, mode=_preserve_file_mode(path))
+                                  binary=True, mode=preserve_file_mode(path))
                 config_uncertain = False
                 committed.append("config.yaml")
             phase = "readback"

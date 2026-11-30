@@ -13,7 +13,7 @@ const routes = new Map([
 const commitDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const dayOf = ms => Number.isSafeInteger(ms) && ms > 0 ? commitDay.format(new Date(ms)) : null;
 
-export function createKernelControl({ runtime, checker, job, version = createKernelVersion({ runtime }) }) {
+export function createKernelControl({ runtime, checker, job, version = createKernelVersion({ runtime }), onChannelChange = () => {} }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: { "cache-control": "no-store" } });
   const checks = new Set();
   const drain = () => Promise.allSettled([...checks]);
@@ -27,7 +27,10 @@ export function createKernelControl({ runtime, checker, job, version = createKer
     } finally { starting = false; }
   }
   async function checked(options) {
-    const pending = Promise.all([checker.check(options), version.read({ fresh: true })]);
+    // The channel decides which date applies, so identity must be read after the switch is persisted.
+    const pending = options.channel
+      ? checker.check(options).then(async result => [result, await version.read({ fresh: true })])
+      : Promise.all([checker.check(options), version.read({ fresh: true })]);
     checks.add(pending);
     let result, identity;
     try { [result, identity] = await pending; } finally { checks.delete(pending); }
@@ -59,7 +62,7 @@ export function createKernelControl({ runtime, checker, job, version = createKer
           return json({ ok: false, error: "内核选择已改变，请刷新" }, 409);
         }
         return json({ ok: true, kind: selected.kind, id: selected.id, current: identity?.full || null,
-          currentVersion: identity });
+          currentVersion: identity, missing: runtime.missing?.(selected) === true });
       }
       if (path === "/api/hermes/update/status") {
         const after = url.searchParams.get("after") ?? "0", run = url.searchParams.get("run");
@@ -114,7 +117,8 @@ export function createKernelControl({ runtime, checker, job, version = createKer
           return json({ ok: false, error: "invalid-channel", message: "更新通道只能是 main 或 stable", updateAvailable: null }, 400);
         }
         // Persisting the channel is a forced check: the result reflects the new channel at once.
-        return await checked({ force: true, channel: body.channel });
+        try { return await checked({ force: true, channel: body.channel }); }
+        finally { await onChannelChange(); }
       }
       if (path === "/api/hermes/initialize") {
         if (Object.keys(body).length) return json({ ok: false, error: "Initialization takes no parameters" }, 400);

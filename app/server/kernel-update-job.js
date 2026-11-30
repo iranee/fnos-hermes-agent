@@ -17,47 +17,59 @@ const LOG_LIMIT = 8 * 1024 * 1024;
 const newId = () => randomBytes(16).toString("hex");
 const now = () => new Date().toISOString();
 const messages = {
-  "invalid-options": "Invalid kernel update job options",
-  "invalid-request": "Invalid kernel update request",
-  "run-not-found": "Kernel log run not found",
-  "log-recovery-required": "Task recovery requires inspection; log display was not cleared",
+  "invalid-options": "内核任务参数无效，无法执行",
+  "invalid-request": "内核任务请求无效，请刷新页面后重试",
+  "run-not-found": "未找到这次任务的日志",
+  "log-recovery-required": "上次任务仍需检查和恢复，暂未清除日志显示",
   "gateway-busy": "Gateway 仍有活动任务，未停止服务、未执行更新；请待任务结束后从控制面板或独立终端更新",
-  "job-busy": "Another kernel update job owns the DATA lock",
-  "job-stopped": "Kernel update coordinator is shutting down",
-  "lock-unknown": "Unverified kernel update lock; preserved without removal",
-  "lock-orphan-process": "A previous kernel update still has live processes; lock preserved",
-  "storage-unsafe": "Kernel job storage is unrecognized, changed or unsafe; existing data preserved",
-  "selection-changed": "Kernel selection changed or is invalid; operation stopped",
-  "initialize-source": "Initialization is allowed only for the packaged kernel",
-  "update-package": "Initialize the source kernel before running an official update",
-  "official-check": "Official update check did not approve an available update",
-  "target-changed": "Official target changed; check again before updating",
-  "acceptance-failed": "Kernel acceptance did not explicitly succeed",
-  "receipt-invalid": "No fresh, correlated and fully accepted official update receipt",
-  "pause-contract": "Failed pause did not supply a recovery snapshot; service state requires inspection",
-  "job-interrupted": "Kernel job interrupted; no automatic resume or rollback",
-  "job-restarted": "Coordinator exited during this job; no automatic continuation or rollback",
-  "job-failed": "Kernel update dependency failed; no data or source rollback was attempted",
+  "job-busy": "已有内核任务正在执行，请等待完成",
+  "job-stopped": "内核任务管理服务正在关闭，无法执行新任务",
+  "lock-unknown": "无法确认上次内核任务是否结束，已保留任务锁，请检查进程状态",
+  "lock-orphan-process": "上次内核任务仍有进程运行，暂不能开始新任务",
+  "storage-unsafe": "任务记录无法识别或已被其他进程修改，已停止操作并保留现有文件",
+  "selection-changed": "当前内核已变化或配置无效，已停止本次操作",
+  "initialize-source": "当前已使用独立内核，无需重复构建更新环境",
+  "update-package": "请先构建更新环境，再执行官方内核更新",
+  "official-check": "官方检查未确认存在可执行的更新，请查看前面的检查结果",
+  "target-changed": "官方目标版本已变化，请重新检查更新",
+  "acceptance-failed": "内核校验未通过，请查看前面的失败步骤",
+  "receipt-invalid": "未找到与本次任务对应且全部成功的官方更新记录",
+  "pause-contract": "暂停服务失败，且未取得恢复所需的状态记录，请手动检查服务",
+  "job-interrupted": "内核任务已中断，未自动继续或回退数据与源码",
+  "job-restarted": "管理服务在任务中途退出，未自动继续或回退数据与源码",
+  "job-failed": "内核任务失败，请查看前面的失败步骤；未回退数据与源码",
   "GHC_ARGUMENTS": "GitHub 凭据参数无效。",
   "GHC_PATH": "无法访问 Hermes 数据目录，未能读取 GitHub Token。",
   "GHC_PROFILE": "无法从 .env 读取 GitHub Token（GITHUB_TOKEN）。",
   "GHC_HELPER": "GitHub Token 读取未能完成。",
   "GHC_CLOSED": "GitHub 凭据服务已关闭。",
-  "process-options": "Invalid kernel process options",
-  "process-spawn": "Cannot start kernel process",
-  "process-exit": "Kernel process exited unsuccessfully; inspect the preceding output",
-  "process-aborted": "Kernel process was interrupted",
-  "process-timeout": "Kernel process timed out; inspect the last started step",
-  "process-output-limit": "Kernel process output exceeded its byte limit",
-  "process-log-failed": "Kernel process output consumer failed",
-  "process-cleanup": "Cannot confirm kernel process cleanup",
-  "resume-failed": "Restoring the original service state failed; manual inspection is required",
+  "process-options": "内核执行参数无效，无法启动",
+  "process-spawn": "无法启动内核执行程序，请检查运行环境",
+  "process-exit": "内核执行程序异常退出，请查看前面的错误输出",
+  "process-aborted": "内核执行程序已中断",
+  "process-timeout": "当前步骤执行超时，请查看最后一项进度和错误输出",
+  "process-output-limit": "执行输出超过容量限制，任务已停止",
+  "process-log-failed": "无法记录执行输出，任务已停止",
+  "process-cleanup": "无法确认执行进程已退出，请手动检查",
+  "resume-failed": "未能恢复任务前的服务状态，请手动检查服务",
+};
+const phaseMessages = {
+  network: "正在检查下载所需的网络连接",
+  checking: "正在重新检查官方更新和目标版本",
+  pausing: "正在暂停相关服务，准备维护内核",
+  preparing: "正在准备独立内核源码和运行环境",
+  adapter: "正在配置内核与控制面板的连接",
+  completing: "正在完成官方安装和界面构建",
+  updating: "正在执行官方内核更新",
+  verifying: "正在校验内核版本、依赖和管理功能",
+  publishing: "校验通过，正在启用新内核",
+  resuming: "正在恢复任务前的服务状态",
 };
 function fail(code) { const e = new Error(messages[code]); e.code = code; return e; }
 function safeError(e) {
   if (typeof e?.code === "string" && e.code.startsWith("NP_")) {
     // A dependency's NP_* prefix does not make its message or code public-safe.
-    return { ...diagnosticError(e), message: "Kernel update network dependency failed; inspect the preceding output" };
+    return { ...diagnosticError(e), message: "内核任务的网络连接失败，请查看前面的网络错误" };
   }
   const code = Object.hasOwn(messages, e?.code) ? e.code : "job-failed";
   return { code, message: messages[code] };
@@ -329,7 +341,7 @@ function acceptReceipt(before, after, { correlation, started, ended, currentSha,
  *   quota({signal,env,onEvent}) is read-only/advisory. Never persist its raw result.
  */
 export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, checker,
-  networkProxy, services, credentials, run = runKernelProcess, log = () => {} }) {
+  networkProxy, services, credentials, run = runKernelProcess, log = () => {}, acquireMaintenance = () => null }) {
   try { directories(dataDir); directories(varDir); } catch { throw fail("storage-unsafe"); }
   dataDir = path.resolve(dataDir); varDir = path.resolve(varDir);
   if (![runtime?.resolve, runtime?.environment, runtime?.command, runtime?.prepareAdapter, runtime?.publishInitial,
@@ -347,7 +359,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     if (!exact(value, ["kind", "id", "root", "launcher"]) || !["package", "source"].includes(value.kind) ||
         typeof value.root !== "string" || !path.isAbsolute(value.root) || typeof value.launcher !== "string" || !path.isAbsolute(value.launcher) ||
         (value.kind === "package" && value.id !== "package") || (value.kind === "source" &&
-          (!HEX.test(value.id) || value.root !== path.join(dataDir, "kernels", value.id, "src") ||
+          (!HEX.test(value.id) || value.root !== path.join(dataDir, ".hermes-src", value.id, "src") ||
             value.launcher !== path.join(value.root, ".hermes", "bin", "hermes")))) throw fail("selection-changed");
     return { ...value };
   }
@@ -485,7 +497,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     } // Current tail still saved in bounded JSON state.
     try { log(line.text, line.level); } catch {} // External logger cannot compromise recovery.
   }
-  function phase(value) { job.phase = value; append(value); save(); }
+  function phase(value) { job.phase = value; append(phaseMessages[value]); save(); }
   function checkFact(value) {
     if (value == null) return null;
     if (typeof value === "boolean") return value;
@@ -511,11 +523,15 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     } finally { held?.release(); }
   }
   function aborted() { if (stopped || controller.signal.aborted) throw fail("job-interrupted"); }
-  async function execute(held) {
+  async function execute(held, maintenanceHeld, initialSnapshot) {
     let snapshot, hasSnapshot = false, pauseRecoveryFailed = false, resumed = false, workSucceeded = false, selected = job.initialSelection;
     let caught = null, networkLogError = null, diagnosing = false, sampleReported = false;
     const routes = new Map();
     const signal = controller.signal;
+    const unchangedInitial = () => {
+      unchanged(job.initialSelection);
+      if (initialSnapshot) runtime.assertSelection(initialSnapshot);
+    };
     const onNetworkEvent = value => {
       const event = networkEvent(value);
       if (!event || signal.aborted || networkLogError) return;
@@ -558,9 +574,11 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     };
     try {
       aborted(); job.state = "running"; job.startedAt = now(); phase("network");
-      unchanged(job.initialSelection);
+      unchangedInitial();
+      if (job.action === "update") append(`当前源码位置：${selected.root}`);
       let base = runtime.environment(selected);
-      Object.assign(base, { HOME: dataDir, HERMES_HOME: dataDir, FNOS_KERNEL_UPDATE_JOB_TOKEN: held.token });
+      Object.assign(base, { HOME: dataDir, HERMES_HOME: dataDir, FNOS_KERNEL_UPDATE_JOB_TOKEN: held.token,
+        ...(maintenanceHeld ? { FNOS_BACKUP_JOB_TOKEN: maintenanceHeld.token } : {}) });
       redact.add(base);
       if (credentials) base = await credentials.environment(base, { signal });
       redact.add(base); aborted();
@@ -621,10 +639,11 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
             else if (effective[key] !== base[key]) result[key] = effective[key];
           }
           const required = runtime.environment(selectedRuntime);
-          for (const key of ["APP_DIR", "DATA_DIR", "VAR_DIR", "USERPROFILE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "FNOS_KERNEL_ID", "FNOS_KERNEL_ROOT"]) {
+          for (const key of ["APP_DIR", "DATA_DIR", "VAR_DIR", "USERPROFILE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HERMES_INSTALL_ROOT", "FNOS_PACKAGE_ROOT", "FNOS_KERNEL_ID", "FNOS_KERNEL_ROOT"]) {
             if (Object.hasOwn(required, key)) result[key] = required[key]; else delete result[key];
           }
           Object.assign(result, { HOME: dataDir, HERMES_HOME: dataDir, FNOS_KERNEL_UPDATE_JOB_TOKEN: held.token,
+        ...(maintenanceHeld ? { FNOS_BACKUP_JOB_TOKEN: maintenanceHeld.token } : {}),
             PWD: selectedRuntime.kind === "source" ? selectedRuntime.root : dataDir });
           const cached = credentials ? credentials.cachedEnvironment(result) : result;
           redact.add(cached);
@@ -656,7 +675,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
         let updateAttempted = false;
         try {
           await quotaSnapshot(); aborted();
-          unchanged(job.initialSelection);
+          unchangedInitial();
           if (job.action === "update") {
             phase("checking");
             const checkEnv = environment(selected);
@@ -705,7 +724,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
             job.check = { ok: true, updateAvailable: true, held: facts.held, aheadOfRelease: facts.aheadOfRelease };
             append(`官方安全复检及目标校验通过；继续原有更新与验收流程；${notStarted}`);
           }
-          phase("pausing"); aborted(); unchanged(job.initialSelection);
+          phase("pausing"); aborted(); unchangedInitial();
           try { snapshot = await services.pause(); hasSnapshot = true; }
           catch (e) {
             pauseRecoveryFailed = e?.recoveryRequired === true;
@@ -713,18 +732,18 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
             if (e && Object.hasOwn(e, "snapshot")) { snapshot = e.snapshot; hasSnapshot = true; throw e; }
             job.recoveryRequired = true; throw fail("pause-contract");
           }
-          aborted(); unchanged(job.initialSelection);
+          aborted(); unchangedInitial();
           if (job.action === "initialize") {
             phase("preparing");
             selected = selection(await bootstrap.prepare({ env: environment(selected), signal, prepareEnvironment: metadata?.prepareEnvironment, log: append }));
-            aborted(); unchanged(job.initialSelection);
+            aborted(); unchangedInitial();
             if (selected.kind !== "source") throw fail("acceptance-failed");
             job.selected = selected;
             phase("adapter"); await runtime.prepareAdapter(selected);
-            aborted(); unchanged(job.initialSelection);
+            aborted(); unchangedInitial();
             phase("completing");
             const completed = await bootstrap.complete(selected, { env: environment(selected), signal, prepareEnvironment: metadata?.prepareEnvironment, log: append });
-            aborted(); unchanged(job.initialSelection);
+            aborted(); unchangedInitial();
             if (completed?.ok !== true) throw fail("acceptance-failed");
           } else {
             phase("updating");
@@ -750,11 +769,13 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
           phase("verifying");
           const verified = await bootstrap.verify(selected, { env: environment(selected), signal, prepareEnvironment: metadata?.prepareEnvironment, log: append })
             .catch(e => { throw Object.hasOwn(messages, e?.code) || String(e?.code).startsWith("NP_") ? e : fail("acceptance-failed"); });
-          aborted(); unchanged(job.initialSelection);
+          aborted(); unchangedInitial();
           if (verified?.ok !== true) throw fail("acceptance-failed");
+          // 验收结论独立于后面的发布和恢复服务；下一次阶段切换时随状态一起落盘。
+          job.verified = true;
           if (job.action === "initialize") {
-            phase("publishing"); aborted(); unchanged(job.initialSelection);
-            try { await runtime.publishInitial(selected); job.published = true; }
+            phase("publishing"); aborted(); unchangedInitial();
+            try { await runtime.publishInitial(selected, { initial: initialSnapshot }); job.published = true; }
             catch (e) { if (e?.selectionPublished === true) job.published = true; throw e; }
             aborted(); unchanged(selected);
           }
@@ -775,12 +796,13 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
       job.state = caught ? (stopped || signal.aborted ? "interrupted" : "failed") : "succeeded";
       job.finishedAt = now(); job.error = caught ? safeError(caught) : null;
       job.recoveryRequired ||= Boolean(caught && (job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored)));
-      try { append(job.error?.message || "Kernel job succeeded", caught ? "error" : "info"); save(); }
+      const completed = job.action === "initialize" ? "更新环境已构建完成，新内核已启用；服务状态已恢复" : "内核更新完成，校验通过；服务状态已恢复";
+      try { append(job.error?.message || completed, caught ? "error" : "info"); save(); }
       catch {
         storageError = safeError(fail("storage-unsafe")); job.state = stopped ? "interrupted" : "failed"; job.error = storageError;
         job.recoveryRequired ||= Boolean(job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored));
       }
-      try { held.release(); }
+      try { held.release(); maintenanceHeld?.release(); }
       catch { job.state = stopped ? "interrupted" : "failed"; job.error = safeError(fail("lock-unknown")); job.recoveryRequired = true; try { save(); } catch {} }
     }
   }
@@ -814,21 +836,27 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     if (!["initialize", "update"].includes(action) || (targetSha !== undefined && (action !== "update" || !SHA.test(targetSha)))) throw fail("invalid-request");
     if (stopped) throw fail("job-stopped");
     if (active) throw fail("job-busy");
-    const held = lock.acquire();
+    const maintenanceHeld = acquireMaintenance();
+    let held;
     try {
+      held = lock.acquire();
       load(); const initialSelection = resolve();
+      const initialSnapshot = action === "initialize" ? runtime.captureSelection?.() : undefined;
       if (action === "initialize" && initialSelection.kind !== "package") throw fail("initialize-source");
       if (action === "update" && initialSelection.kind !== "source") throw fail("update-package");
       job = { id: newId(), action, state: "queued", phase: "queued", queuedAt: now(), startedAt: null, finishedAt: null,
         error: null, initialSelection, selected: initialSelection, requestedTargetSha: targetSha ?? null,
         currentSha: null, targetSha: null, check: null, receipt: null, proxyMode: null, proxyRoute: null, networkDiagnosis: null, executionStartedAt: null,
-        published: false, sourceMayHaveChanged: false, servicesRestored: false, recoveryRequired: false, logTruncated: false };
-      storageError = null; append("Kernel job queued"); save();
+        verified: false, published: false, sourceMayHaveChanged: false, servicesRestored: false, recoveryRequired: false, logTruncated: false };
+      storageError = null; append(action === "initialize" ? "已创建构建更新环境任务，等待执行" : "已创建内核更新任务，等待执行"); save();
       controller = new AbortController();
       const queued = status();
-      active = new Promise(resolveTask => setImmediate(resolveTask)).then(() => execute(held)).finally(() => { active = null; controller = null; });
+      active = new Promise(resolveTask => setImmediate(resolveTask)).then(() => execute(held, maintenanceHeld, initialSnapshot)).finally(() => { active = null; controller = null; });
       return queued;
-    } catch (e) { held.release(); throw Object.hasOwn(messages, e?.code) ? e : fail("storage-unsafe"); }
+    } catch (e) {
+      try { held?.release(); } finally { maintenanceHeld?.release(); }
+      throw !held || Object.hasOwn(messages, e?.code) ? e : fail("storage-unsafe");
+    }
   }
   function clearLog() {
     if (stopped) throw fail("job-stopped");

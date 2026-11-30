@@ -53,7 +53,7 @@ function createOwnership({ appDir, dataDir, platform = process.platform,
         !keys.every(key => Object.hasOwn(record, key)) ||
         typeof record.id !== "string" || record.id.length !== 32 || !/^[0-9a-f]{32}$/.test(record.id) ||
         typeof record.token !== "string" || record.token.length !== 64 || !/^[0-9a-f]{64}$/.test(record.token) ||
-        !canonicalPath(record.root) || record.root !== `${dataDir}/kernels/${record.id}/src`) {
+        !canonicalPath(record.root) || record.root !== `${dataDir}/.hermes-src/${record.id}/src`) {
       throw new Error(`Invalid ${role} ${claiming ? "launch" : "managed"} record`);
     }
     if (!Number.isSafeInteger(uid) || uid <= 0) throw new Error("Managed UID must be a positive integer");

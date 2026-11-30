@@ -555,6 +555,18 @@ function allowSameOriginFraming(headers) {
   headers.delete("x-frame-options");
 }
 
+// 直连端口登录留下的 Cookie 路径是 /，经面板登录的带路径前缀，两套同名。浏览器把路径更具体的排在前面，
+// 上游却取同名里的最后一个：直连那套一旦失效，面板里登录成功后仍被判未登录。这里只留每个名字的第一个。
+function firstCookies(header) {
+  const seen = new Set();
+  return header.split(";").map((pair) => pair.trim()).filter((pair) => {
+    const name = pair.split("=", 1)[0].trim();
+    if (!pair || seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  }).join("; ");
+}
+
 function asResponse(incoming, method, embeddable = false) {
   const noBody = method === "HEAD" || [204, 205, 304].includes(incoming.statusCode);
   if (noBody) incoming.resume();
@@ -713,13 +725,13 @@ export function createWebappProxy({ port, basePath, authorize, surface = "webapp
       if (hop.has(name) || name === "host" || name === "origin" || name === "forwarded" ||
           name.startsWith("x-forwarded-") || name === "x-monitor-token" ||
           name.startsWith("x-trim-") || (websocket && name.startsWith("sec-websocket-"))) continue;
-      headers[name] = value;
+      headers[name] = name === "cookie" ? firstCookies(value) : value;
     }
     headers.host = authority;
     // Hermes 要求票据交换和 WS 的 Origin 等于它自己的回环地址。
     if (req.headers.has("origin")) headers.origin = `http://${authority}`;
     headers["x-forwarded-prefix"] = prefix;
-    // Cookie、Authorization 和 Hermes 自身的认证头保持不动。
+    // Authorization 和 Hermes 自身的认证头保持不动，Cookie 只去掉同名里靠后的。
     return { headers, path: (url.pathname.slice(prefix.length) || "/") + url.search };
   }
 

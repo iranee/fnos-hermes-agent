@@ -8,9 +8,9 @@ on:
         required: false
         type: string
       version:
-        description: 'Application version <core>-<serial>, prefilled with the current version; edit it when the serial or the core changes'
+        description: '应用版本：内核版本-序号，可带 -B 或 -C；默认填写当前版本'
         required: false
-        default: '0.23.2-08'
+        default: '0.23.4-23'
         type: string
 
 permissions:
@@ -72,8 +72,8 @@ jobs:
               raise SystemExit('Invalid config/bootstrap/hermes-version.env')
           prefix = core['HERMES_VERSION'][1:]
           version = os.environ.get('REQUESTED_VERSION', '').strip() or manifest['version']
-          if not re.fullmatch(re.escape(prefix) + r'-[0-9]*[1-9][0-9]*', version):
-              raise SystemExit(f'Application version must be {prefix}-<serial>, got {version}')
+          if not re.fullmatch(re.escape(prefix) + r'-[0-9]*[1-9][0-9]*(?:-[BC])?', version):
+              raise SystemExit(f'Application version must be {prefix}-<serial> with an optional -B or -C suffix, got {version}')
           if app.get('APP_VERSION') != manifest['version']:
               raise SystemExit('manifest and app-version.env disagree')
           tag = 'v' + version
@@ -93,20 +93,16 @@ jobs:
         with:
           version: '0.13.5'
           enable-cache: false
-      - name: Prepare test dependencies
+      - name: Prepare build dependencies
         run: |
           npm install --global npm@11.20.0
           npm ci --include=dev --ignore-scripts --no-audit --no-fund
           npm ci --prefix app/server/vendor/whatsapp-bridge --ignore-scripts --no-audit --no-fund
-          python -m pip install PyYAML==6.0.3
-          NPM_CLI="$(npm root --global)/npm/bin/npm-cli.js"
-          test -f "$NPM_CLI"
-          printf 'WHATSAPP_TEST_NPM_CLI=%s\nPROXY_TEST_NPM_CLI=%s\n' "$NPM_CLI" "$NPM_CLI" >> "$GITHUB_ENV"
           FNPACK="$RUNNER_TEMP/fnpack-1.2.3-linux-amd64"
           curl --fail --show-error --location https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64 --output "$FNPACK"
           printf '54b97fa7b70968c4d05c79840f5daeff508957d0bb2062fdb0376d00d9615c93  %s\n' "$FNPACK" | sha256sum --check
           chmod 755 "$FNPACK"
-          printf 'FNPACK_BIN=%s\nFNPACK_TEST_PATH=%s\n' "$FNPACK" "$FNPACK" >> "$GITHUB_ENV"
+          printf 'FNPACK_BIN=%s\n' "$FNPACK" >> "$GITHUB_ENV"
           npm run build:qr
       - name: Prepare Chinese browser fonts
         run: |
@@ -116,13 +112,16 @@ jobs:
         env:
           HERMES_BUILD_WORK: ${{ runner.temp }}/hermes-build-${{ github.run_id }}-${{ github.run_attempt }}
           HERMES_BUILD_PYTHON: '3.14'
+          HERMES_SKIP_TEST_ENV: '1'
         run: bash scripts/ci-runtime.sh
-      - name: Build and verify application package
+      - name: Build and verify full and application-upgrade packages
         env:
           BUILD_VERSION: ${{ steps.version.outputs.version }}
         run: |
           bash build.sh --version "$BUILD_VERSION"
-          (cd dist && sha256sum --check "fnos-hermes-agent_v${BUILD_VERSION}_all.fpk.sha256")
+          (cd dist && sha256sum --check \
+            "fnos-hermes-agent_v${BUILD_VERSION}_all.fpk.sha256" \
+            "fnos-hermes-agent_v${BUILD_VERSION}_upgrade_all.fpk.sha256")
       - name: Extract release notes from CHANGELOG.md
         id: notes
         env:
@@ -137,7 +136,10 @@ jobs:
           text = changelog.read_text(encoding='utf-8') if changelog.is_file() else ''
           match = re.search(r'^## ' + re.escape(version) + r'(?:[ （(][^\n]*)?\n(.*?)(?=^## |\Z)', text, re.M | re.S)
           body = match.group(1).strip() if match else ''
-          footer = '安装包：x86_64（Intel/AMD）与 ARM（aarch64）设备通用同一个包。内置 Hermes 内核 ' + os.environ['NOTES_CORE'] + '，运行环境在安装时联网下载，不含可选备份模块。'
+          footer = ('安装包：x86_64（Intel/AMD）与 ARM（aarch64）设备通用同一个包，两种包型均为 platform=all。\n\n'
+                    '- 完整版 `fnos-hermes-agent_v' + version + '_all.fpk`：内置 Hermes 内核 ' + os.environ['NOTES_CORE'] + '、WebApp、Dashboard 和 TUI，适用于首次安装、重装及升级。\n'
+                    '- 仅应用升级包 `fnos-hermes-agent_v' + version + '_upgrade_all.fpk`：仅排除 Hermes 源码，TUI、私有库、面板及其余资源完整保留；不设旧应用版本门槛，升级时保留设备上的现有内核。运行 Hermes 仍需可用的源码和运行环境，首次安装请选择完整版。\n\n'
+                    '运行环境在安装时联网下载；备份与恢复需要可用的源码和运行环境。安装前请校验对应的 SHA256 文件。')
           Path('dist/release-notes.md').write_text((body + '\n\n' if body else '') + footer + '\n', encoding='utf-8')
           PY
       - uses: actions/upload-artifact@v7.0.2
@@ -146,6 +148,8 @@ jobs:
           path: |
             dist/fnos-hermes-agent_v${{ steps.version.outputs.version }}_all.fpk
             dist/fnos-hermes-agent_v${{ steps.version.outputs.version }}_all.fpk.sha256
+            dist/fnos-hermes-agent_v${{ steps.version.outputs.version }}_upgrade_all.fpk
+            dist/fnos-hermes-agent_v${{ steps.version.outputs.version }}_upgrade_all.fpk.sha256
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 14
@@ -173,7 +177,9 @@ jobs:
         run: |
           set -euo pipefail
           test -s release-notes.md || { echo "::error::缺少草稿安装说明文件 release-notes.md"; exit 1; }
-          sha256sum --check "fnos-hermes-agent_v${RELEASE_VERSION}_all.fpk.sha256"
+          sha256sum --check \
+            "fnos-hermes-agent_v${RELEASE_VERSION}_all.fpk.sha256" \
+            "fnos-hermes-agent_v${RELEASE_VERSION}_upgrade_all.fpk.sha256"
           python3 - <<'PY'
           import json, os, urllib.error, urllib.request
           base = 'https://api.github.com/repos/' + os.environ['GH_REPO']
@@ -205,5 +211,7 @@ jobs:
           gh release create "$RELEASE_TAG" \
             "fnos-hermes-agent_v${RELEASE_VERSION}_all.fpk" \
             "fnos-hermes-agent_v${RELEASE_VERSION}_all.fpk.sha256" \
+            "fnos-hermes-agent_v${RELEASE_VERSION}_upgrade_all.fpk" \
+            "fnos-hermes-agent_v${RELEASE_VERSION}_upgrade_all.fpk.sha256" \
             --target "$RELEASE_COMMIT" --title "$RELEASE_TAG" \
             --notes-file release-notes.md --draft

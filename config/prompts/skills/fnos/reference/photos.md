@@ -12,6 +12,7 @@ Photos 使用当前 profile 的系统 access token，通过 `/ogh/ac/h/*uri` 调
 | --- | --- |
 | `photos folders` | 已加入相册扫描的目录、扫描状态和照片/视频数量 |
 | `photos search <keyword>` | 条件搜索的匹配项、时间线和总数 |
+| `photos magic-search <描述>` / `photos search <描述> --ai` | 自然语言 AI 搜索，自动检查模型 |
 | `photos info <id>` | 文件、拍摄、位置、标签和缩略图字段 |
 | `photos preview <id>` | 指定尺寸的绝对预览地址 |
 | `photos request <method> <path>` | 未封装端点的原始 HTTP 与业务响应 |
@@ -120,7 +121,33 @@ fnos-cli photos preview <photoId> --size o --open
 
 ## AI 语义搜索
 
-先检查模型，再发起自然语言搜索：
+使用自然语言描述图片，以下两种写法等价：
+
+```bash
+fnos-cli photos magic-search "孙悟空搞怪"
+fnos-cli photos search "孙悟空搞怪" --ai
+fnos-cli photos search "海边日落" --ai --exclude-filter not_geo=1
+```
+
+命令自动检查模型就绪状态，再发起 AI 搜索；两步均为查询，无需 `--yes`。
+关键词不能为空；支持重复的 `--exclude-filter name=value`。AI 模式不支持 `--limit`
+和 `--filter`，显式传入会报参数错误。未传 `--ai` 的 `photos search` 仍是条件搜索。
+
+| 端点 | 请求 | 响应 |
+| --- | --- | --- |
+| `POST /p/api/v1/magic-search/ready` | 无请求体 | `code == 0` 表示当前模型可用；无需 `data` 字段 |
+| `POST /p/api/v1/magic-search/do` | `keyword` 必填；`antiFilters` 为排除条件数组 | `data.list[]` 为本次 AI 命中 |
+
+命名命令直接输出 `data`，结果在 `list`，其中相对 `*Url` 转为绝对 URL。
+该接口没有稳定的 `total` 字段，CLI 不补造总数；只报告本次 `list` 返回条数。
+从结果选择 `id`，执行 `photos preview <id> --size m` 可获取预览；浏览器仍需已登录。
+
+HTTP 非 2xx、缺少业务码或业务码非零时，命令以非零退出码失败；就绪检查失败后不会
+继续搜索。业务码 `4044` 会提示当前模型不支持查询语言，应先在 Photos 切换模型。
+其他业务错误保留原始业务码与消息；搜索响应缺少 `data.list` 数组也会失败。
+不会自动回退到普通搜索。
+
+排查原始响应时仍可使用通用请求：
 
 ```bash
 fnos-cli photos request post /api/v1/magic-search/ready --yes
@@ -128,18 +155,8 @@ fnos-cli photos request post /api/v1/magic-search/do \
   --json '{"keyword":"海边日落","antiFilters":[]}' --yes
 ```
 
-| 端点 | 请求 | 响应 |
-| --- | --- | --- |
-| `POST /p/api/v1/magic-search/ready` | 无请求体 | `code == 0` 表示当前模型可用 |
-| `POST /p/api/v1/magic-search/do` | `keyword` 必填；`antiFilters` 可选 | `data.list[]` 为本次 AI 命中 |
-
-通用请求输出中的 AI 列表路径是 `response.data.list`。该接口没有稳定的 `total` 字段，
-因此 `list` 长度只能表述为本次返回条数，不能称为全库精确总数。要提供预览时，从 AI
-结果选择 `id`，再执行 `photos preview <id> --size m`；AI 原始响应中的相对 URL 不应直接
-当作可访问链接。
-
-已知业务码 `4044` 表示当前模型不支持当前语言，需要先切换模型。其他非零业务码也应
-原样报告并停止，不要回退到普通文件名搜索后仍声称是 AI 结果。
+通用请求保留原始信封，结果位于 `response.data.list`；必须自行检查 `httpStatus`
+和 `response.code`，不能只看进程退出码。通用请求中的相对 URL 未经归一化。
 
 ## 通用请求
 

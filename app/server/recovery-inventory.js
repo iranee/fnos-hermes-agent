@@ -136,6 +136,7 @@ export function createRecoveryInventory({ dataDir, storage, run = runKernelProce
           },
         });
     } catch (error) {
+      if (error.code === "process-cleanup") throw error;
       let detail;
       try { detail = JSON.parse(errorLine).error; } catch {}
       if (detail?.code && detail?.message) throw fail(detail.code, detail.message, 400);
@@ -174,7 +175,7 @@ export function createRecoveryInventory({ dataDir, storage, run = runKernelProce
         .map(p => path.relative(dataDir, p).split(path.sep).join("/"))] };
   }
   return {
-    async record({ name, createdAt, completedAt, version, complete, sha256, command, log }) {
+    async record({ name, createdAt, completedAt, version, complete, sha256, command, log }, context = {}) {
       basename(name);
       if (log !== undefined && typeof log !== "string") throw fail("record-invalid", "log 必须是后端已脱敏字符串", 400);
       if (log !== undefined && Buffer.byteLength(log) > 1024 * 1024) throw fail("inventory-limit", "日志超过 1 MiB，未截断或保存", 400);
@@ -182,11 +183,18 @@ export function createRecoveryInventory({ dataDir, storage, run = runKernelProce
       if (Buffer.byteLength(payload) > MAX_REQUEST) throw fail("inventory-limit", "明细请求超过 8 MiB", 400);
       return serial(async () => {
         cache = null;
+        if (context.signal?.aborted) throw fail("aborted", "备份记录写入已取消", 409);
         const paths = locations(), request = requestFile(paths, payload);
+        let cleanupUncertain = false;
         try {
           return await invoke({ ...specFor("record", name, paths), stateDir: paths.stateDir,
-            stateIdentity: directories.get(paths.stateDir), request: request.name }, paths);
-        } finally { request.close(); }
+            stateIdentity: directories.get(paths.stateDir), request: request.name }, paths, context);
+        } catch (error) {
+          cleanupUncertain = error.code === "process-cleanup";
+          throw error;
+        } finally {
+          try { request.close(); } catch (error) { if (!cleanupUncertain) throw error; }
+        }
       });
     },
     async remove({ name, confirm, fingerprint }, context = {}) {

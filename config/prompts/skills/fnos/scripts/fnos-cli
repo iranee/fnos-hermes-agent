@@ -4,10 +4,10 @@ set -eu
 ORIGINAL_UMASK=$(umask)
 umask 077
 COMMAND='fnos-cli'
-VERSION='0.6.2'
+VERSION='0.7.0'
 PRODUCT='fnos'
 REPOSITORY='fnnas-labs/fnos-cli-skill'
-MANIFEST_HASH='bb5a171b24d3a7e69ec8144c0f2733222f737168e7999a76dc3fe4683b6cc707'
+MANIFEST_HASH='a4273afc61cff7e7348bc2452d90ede4416ce029c02ae45daf149a32c3718f9b'
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 for tool in awk wc tr uname; do command -v "$tool" >/dev/null 2>&1 || fail "Missing required tool: $tool"; done
@@ -25,10 +25,10 @@ case "$(uname -s):$(uname -m)" in
  *) fail 'Unsupported platform for this Skill.' ;;
 esac
 case "$PLATFORM" in
-  darwin-arm64) ASSET='fnos-cli-0.6.2-darwin-arm64.gz'; ARCHIVE_SIZE=3179654; ARCHIVE_HASH=27d34ccaa362af76b7166a7c65f6c9267540c3efac67835158f8ceb382649122; BINARY_SIZE=8095136; BINARY_HASH=a0a68f3e24d946300b3a770db8d6616709fd047def2e45db2573d026cd87d13d ;;
-  darwin-x64) ASSET='fnos-cli-0.6.2-darwin-x64.gz'; ARCHIVE_SIZE=3257605; ARCHIVE_HASH=9b83a262197e258c6aaf943a24ec22b3352a82187d99e401d2c99aaa219efbea; BINARY_SIZE=8812952; BINARY_HASH=d2228a8ff68174a215b044611bd855794eaff1e130dfc7a1e52f7189d6c5c450 ;;
-  linux-arm64) ASSET='fnos-cli-0.6.2-linux-arm64.gz'; ARCHIVE_SIZE=2989593; ARCHIVE_HASH=db7d7a1ecac51bf1213b1b3a7eee77e14b5d16604ace00f83ba6587dad649ebc; BINARY_SIZE=6556400; BINARY_HASH=be0ae717c115b3f621ef18a12b884684b062e58ec796b0d018d7ab0c1d604e0c ;;
-  linux-x64) ASSET='fnos-cli-0.6.2-linux-x64.gz'; ARCHIVE_SIZE=3129409; ARCHIVE_HASH=f3233408662bf667355135771ce0d6db856ef334f16c5a552a53970976ffdc79; BINARY_SIZE=7643304; BINARY_HASH=08e6cd9f3017ce55b6d864ab304aba9d054b6a2af9d421a648e4d13ac62b0572 ;;
+  darwin-arm64) ASSET='fnos-cli-0.7.0-darwin-arm64.gz'; ARCHIVE_SIZE=3181424; ARCHIVE_HASH=5538d4ad5d60c898ceaa041bdfaf26f4baf349d5c11dc7326abb4c164f5e7b3c; BINARY_SIZE=8097488; BINARY_HASH=b8d2cac1e273979cb7df7214eef9661f150f44a23b2124bf3d0b10358dea649f ;;
+  darwin-x64) ASSET='fnos-cli-0.7.0-darwin-x64.gz'; ARCHIVE_SIZE=3262195; ARCHIVE_HASH=b3134ce2cb002d2f952c2af86f088fa23fc33801d381526ffbcb2f58f85955bc; BINARY_SIZE=8817344; BINARY_HASH=85feeacf40d3f48d6f6217f2f56eec299e392012fdb22712848a827550a6f695 ;;
+  linux-arm64) ASSET='fnos-cli-0.7.0-linux-arm64.gz'; ARCHIVE_SIZE=3002811; ARCHIVE_HASH=2d4012c46db074cce0f12470390b26011584c223e310195eb983fdd078306108; BINARY_SIZE=6595384; BINARY_HASH=f4ab12d894fcbf328733b4d3ed0fa4cda604b2f3627d65d83e369f8e0f81fb93 ;;
+  linux-x64) ASSET='fnos-cli-0.7.0-linux-x64.gz'; ARCHIVE_SIZE=3137899; ARCHIVE_HASH=cc5cc62e49a4218ae4a13a07c988fdfa19aedafc3203af310cbaace8982b1902; BINARY_SIZE=7664856; BINARY_HASH=6d4d110cf3aedc0e5d5c6df305de1c0e9b4342547a8f2294fce4e63e135aea38 ;;
 esac
 # Preserve the independent Skill's existing capability boundary.
 skip=0

@@ -12,6 +12,7 @@ const FORMAT = "hermes-full-zip-v0.23.4";
 const VERSION = /^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/;
 const HASH = /^[a-f0-9]{64}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
+const ORDINARY_BACKUP = /^\d{4}\/\d{2}\/hermes-backup-data-\d+-[a-f0-9-]{36}\.zip$/;
 const SIDECAR_FIELDS = ["schema", "owner", "format", "name", "size", "sha256", "version", "commit", "complete", "integrity", "entries", "createdAt"];
 const sign = (sidecar, key) => createHmac("sha256", key).update(JSON.stringify(SIDECAR_FIELDS.map(k => sidecar[k]))).digest("hex");
 const DEFAULT_PROTECTED = [".monitor_token", "monitor.token", "dashboard.token", "webapp.token",
@@ -220,7 +221,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     }
     const helper = path.join(HERE, "backup-kernel.py");
     // Preserve the existing runtime's chosen executable, cwd, environment and
-    // official launcher bootstrap. Only the CLI entry is wrapped for two hooks.
+    // official launcher bootstrap. The wrapper only defers service restart.
     if (c.args[0] === "-m" && c.args[1] === "hermes_cli.main") c.args = [helper, ...args];
     else if (JSON.stringify(c.args) === JSON.stringify(args)) {
       // The source launcher starts Python isolated (-I) and drops PYTHONPATH, so the
@@ -243,12 +244,13 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     let stdout = "";
     try {
       // Isolated system Python; NEVER runtime.command(), PYTHONPATH or a venv.
-      const result = await runKernelProcess(process.platform === "win32" ? "python.exe" : "/usr/bin/python3",
+      const result = await run(process.platform === "win32" ? "python.exe" : "/usr/bin/python3",
         ["-I", "-B", path.join(HERE, "backup-archive.py"), operation, request],
         { cwd: paths.stateDir, env: { ...process.env, PYTHONIOENCODING: "utf-8", FNOS_BACKUP_JOB_TOKEN: ctx.held.token },
           signal: ctx.controller.signal, timeoutMs: 2 * 60 * 60 * 1000, maxBuffer: 1024 * 1024,
           onLine: line => { stdout += line + "\n"; } });
       checkSignal(ctx);
+      if (result?.code !== undefined && result.code !== 0) throw fail("archive-invalid", "私有数据 ZIP 工具未正常结束", 400);
       const resultJSON = JSON.parse(stdout || result.stdout);
       if (resultJSON.error) throw fail("archive-invalid", resultJSON.error, 400);
       return resultJSON;
@@ -256,34 +258,24 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       if (e.code === "process-cleanup") ctx.retainLock = true;
       if (e.code === "process-exit") {
         let detail; try { detail = JSON.parse(stdout).error; } catch {}
-        throw fail("archive-invalid", detail || "ZIP 预检或保护凭据写入失败", 400);
+        throw fail("archive-invalid", detail || "私有数据 ZIP 工具执行失败", 400);
       }
       throw e;
     } finally { fs.unlinkSync(request); }
   }
   function sourceIdentity() {
-    const r = runtimeStatus(), v = r.version;
-    const version = typeof v === "string" ? v : v?.version || v?.tag;
-    let commit = r.commit || v?.commit || null;
-    if (!COMMIT.test(commit || "") && r.sourcePath && path.isAbsolute(r.sourcePath)) {
+    let root;
+    try { root = runtime.resolve({ sourceOnly: true })?.root; } catch {}
+    if (root) for (const file of ["install-stamp.json", ".fnos-runtime.json"]) {
       try {
-        const stamp = readJSON(path.join(r.sourcePath, "install-stamp.json"));
-        const tag = stamp.displayVersion || stamp.baseVersion;
-        if (typeof tag === "string" && tag.replace(/^v/, "") === String(version).replace(/^v/, "") && COMMIT.test(stamp.commit || "")) commit = stamp.commit;
+        const { displayVersion, baseVersion, tag, commit } = readJSON(path.join(root, file));
+        const version = displayVersion || baseVersion || tag;
+        if (typeof version === "string" && VERSION.test(version)) {
+          return { version, commit: typeof commit === "string" && COMMIT.test(commit) ? commit : null };
+        }
       } catch {}
-      try {
-        const receipt = readJSON(path.join(r.sourcePath, ".fnos-runtime.json"));
-        if (!COMMIT.test(commit || "") && receipt.schema === 1 && receipt.owner === "fnos-hermes-prepare-runtime-v1") commit = receipt.commit;
-      } catch {}
-      if (!COMMIT.test(commit || "")) {
-        try {
-          let head = fs.readFileSync(path.join(r.sourcePath, ".git", "HEAD"), "utf8").trim();
-          if (/^ref: refs\/[\w./-]+$/.test(head) && !head.includes("..")) head = fs.readFileSync(path.join(r.sourcePath, ".git", head.slice(5)), "utf8").trim();
-          commit = head;
-        } catch {}
-      }
     }
-    return { version: VERSION.test(version || "") ? version : null, commit: COMMIT.test(commit || "") ? commit : null };
+    return { version: null, commit: null };
   }
   function receiptKey(create = false) {
     const file = path.join(paths.stateDir, "backup-sidecar-key.json");
@@ -304,7 +296,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       ["crc32+sha256", null].includes(s.integrity) && Number.isSafeInteger(s.entries) && s.entries >= 0 &&
       (!s.complete || (s.integrity === "crc32+sha256" && s.entries > 0));
   }
-  async function metadata(file, name, stat) {
+  async function metadata(file, name, stat, verifyHash = true) {
     try {
       const s = readJSON(`${file}.json`, 16384);
       if (!validSidecar(s, name, stat.size)) return null;
@@ -312,7 +304,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       // A matching ZIP hash alone does not authenticate version/completeness.
       // Receipts imported without this installation's persistent key are legacy
       // unknown, not trusted JSON claims, and always require preflight.
-      if (!key || !timingSafeEqual(Buffer.from(s.signature, "hex"), Buffer.from(sign(s, key), "hex")) || await sha256(file) !== s.sha256) return null;
+      if (!key || !timingSafeEqual(Buffer.from(s.signature, "hex"), Buffer.from(sign(s, key), "hex")) || verifyHash && await sha256(file) !== s.sha256) return null;
       return s;
     } catch (e) { if (e.code === "EACCES") throw e; return null; }
   }
@@ -324,7 +316,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     for (const part of name.split("/").slice(0, -1)) { current = path.join(current, part); directory(current); }
     return file;
   }
-  async function list() {
+  async function list({ ordinaryOnly = false } = {}) {
     const p = locations(); directory(p.root);
     if (!optional(p.backupDir)) return [];
     directory(p.backupDir);
@@ -342,16 +334,18 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
         if (!entry.isFile()) continue;
         const name = folder ? `${folder}/${entry.name}` : entry.name;
         try { basename(name); } catch { continue; }
+        if (ordinaryOnly && !ORDINARY_BACKUP.test(name)) continue;
         const file = archivePath(name), stat = await fs.promises.lstat(file);
         if (!stat.isFile() || stat.nlink !== 1) continue;
-        const s = await metadata(file, name, stat);
-        result.push({ name, size: stat.size, modifiedAt: Math.round(stat.mtimeMs), fingerprint: s?.sha256 || await sha256(file),
+        const s = await metadata(file, name, stat, !ordinaryOnly);
+        if (ordinaryOnly && s?.complete !== true) continue;
+        result.push({ name, size: stat.size, modifiedAt: ordinaryOnly ? s.createdAt : Math.round(stat.mtimeMs), fingerprint: s?.sha256 || await sha256(file),
           version: s?.version || "unknown", complete: s ? s.complete : "unknown", commit: s?.commit || null, preflightRequired: true });
       }
     }
     return result.sort((a, b) => b.modifiedAt - a.modifiedAt || a.name.localeCompare(b.name));
   }
-  async function officialBackup(ctx, safety = false) {
+  async function privateBackup(ctx, safety = false) {
     stage(ctx, safety ? "safety-backup" : "backing-up");
     const now = new Date(), folder = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}`;
     let parent = paths.backupDir;
@@ -360,37 +354,77 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       if (!optional(parent)) fs.mkdirSync(parent, { mode: 0o700 });
       directory(parent);
     }
-    const name = `${folder}/hermes-backup-${Date.now()}-${randomUUID()}.zip`, file = archivePath(name);
+    const name = `${folder}/hermes-backup-${safety ? "safety" : "data"}-${Date.now()}-${randomUUID()}.zip`, file = archivePath(name);
     if (optional(file)) throw fail("backup-exists");
     const identity = sourceIdentity(), createdAt = Date.now();
-    let lines = [], commandError = null;
-    try { lines = await execute(ctx, command(["backup", "-o", file, "--keep", "0"])); }
-    catch (e) { commandError = e; lines = e.lines || []; }
+    const pending = `${file}.part`;
+    ctx.temporary.push(pending);
+    const created = await helper(ctx, "create", { archive: pending });
     checkSignal(ctx);
-    const stat = optional(file);
-    if (!stat?.isFile() || stat.nlink !== 1) throw commandError || fail("backup-missing", "官方命令未生成可验证的 ZIP，未执行恢复");
-    let checked = null, checkError;
+    const stat = optional(pending);
+    if (!stat?.isFile() || stat.nlink !== 1) throw fail("backup-missing", "未生成可验证的私有数据 ZIP");
     if (!safety) stage(ctx, "verifying");
-    try { checked = await helper(ctx, "inspect", { archive: file }); } catch (e) { checkError = e; }
-    const completeLine = lines.find(line => /^Backup complete: /.test(line.trim()));
-    const count = lines.map(line => /^\s*Files:\s*(\d+)\s*$/.exec(line)).find(Boolean);
-    const scan = lines.map(line => /^Backing up (\d+) files \.\.\.$/.exec(line.trim())).find(Boolean);
-    const complete = !commandError && !checkError && Boolean(completeLine) &&
-      path.resolve(completeLine.trim().slice("Backup complete: ".length)) === file &&
-      !lines.some(line => /Backup incomplete:|Archive kept, but|Error:/i.test(line)) &&
-      Boolean(count && scan) && Number(count[1]) === Number(scan[1]) && Number(count[1]) === checked.entries && checked.filtered === 0;
-    const sidecar = { schema: 1, owner: OWNER, format: FORMAT, name, size: stat.size,
-      sha256: checked?.sha256 || await sha256(file), ...identity, complete,
-      integrity: checked?.integrity || null, entries: checked?.entries || 0, createdAt: Date.now() };
+    const checked = await helper(ctx, "inspect", { archive: pending, snapshot: true });
+    if (!Number.isSafeInteger(created?.files) || created.files <= 0 || created.files !== checked.entries || checked.filtered !== 0) {
+      throw fail("backup-incomplete", "备份未通过文件数量或范围检查，未发布 ZIP");
+    }
+    const lines = [`私有数据备份完成：${created.files} 个文件`];
+    if (created.skipped) lines.push(`已跳过 ${created.skipped} 个链接或特殊文件`);
+    job.output = [...job.output.split("\n"), ...lines].slice(-200).join("\n");
+    const sidecar = { schema: 1, owner: OWNER, format: FORMAT, name, size: checked.size,
+      sha256: checked.sha256, ...identity, complete: true,
+      integrity: checked.integrity, entries: checked.entries, createdAt };
+    fs.linkSync(pending, file); fs.unlinkSync(pending); syncDir(path.dirname(file));
     sidecar.signature = sign(sidecar, receiptKey(true));
-    saveJSON(`${file}.json`, sidecar, true); syncDir(path.dirname(file));
-    await inventory.record({ name, createdAt, completedAt: Date.now(), version: identity.version,
-      complete, sha256: sidecar.sha256, command: `hermes backup -o ${JSON.stringify(file)} --keep 0`,
-      log: lines.map(line => redact(line, Infinity)).join("\n") });
-    if (!complete) throw commandError || checkError || fail("backup-incomplete", "备份未通过完整性/文件数量检查，ZIP 已保留，未执行恢复");
+    saveJSON(`${file}.json`, sidecar, true);
+    try {
+      await inventory.record({ name, createdAt, completedAt: Date.now(), version: identity.version,
+        complete: true, sha256: sidecar.sha256, command: `私有数据 ZIP 备份 ${JSON.stringify(dataDir)} → ${JSON.stringify(file)}`,
+        log: lines.join("\n") }, { token: ctx.held.token, signal: ctx.controller.signal });
+    } catch (error) {
+      if (error.code === "process-cleanup") ctx.retainLock = true;
+      throw error;
+    }
+    checkSignal(ctx);
     if (safety) { job.safetyBackup = name; save(); }
     else job.backup = name;
     return name;
+  }
+  async function retainBackups(ctx, keep) {
+    stage(ctx, "retaining", { retention: { ...job.retention, state: "running" } });
+    try {
+      const candidates = await list({ ordinaryOnly: true });
+      checkSignal(ctx);
+      const current = candidates.find(item => item.name === job.backup);
+      if (!current) throw fail("retention-unverified", "新备份记录无法核实，未清理旧备份");
+      const previous = candidates.filter(item => item !== current);
+      const older = previous.slice(keep - 1);
+      if (older.length) {
+        for (const item of [current, ...previous.slice(0, keep - 1)]) {
+          checkSignal(ctx);
+          const file = archivePath(item.name), stat = fs.lstatSync(file);
+          if (!stat.isFile() || stat.nlink !== 1 || (await metadata(file, item.name, stat))?.sha256 !== item.fingerprint) {
+            throw fail("retention-unverified", "拟保留的备份未通过校验，未清理旧备份");
+          }
+        }
+      }
+      for (const item of older.reverse()) {
+        checkSignal(ctx);
+        const result = await inventory.remove({ name: item.name, fingerprint: item.fingerprint, confirm: true },
+          { token: ctx.held.token, signal: ctx.controller.signal });
+        if (result?.deleted !== true || result.name !== item.name) throw fail("retention-unverified", "旧备份删除结果无法核实");
+        job.retention.deleted++;
+        job.retention.lastDeleted = item.name;
+        save();
+        checkSignal(ctx);
+      }
+      job.retention.state = "succeeded";
+      save();
+    } catch (error) {
+      if (error.code === "process-cleanup") ctx.retainLock = true;
+      job.retention.state = "failed";
+      throw fail(error.code || "retention-failed", `新备份已校验并保留，但旧备份清理未完成：${error.message || error.code}`);
+    }
   }
   async function pause(ctx) {
     stage(ctx, "pausing", { recoveryRequired: true });
@@ -420,11 +454,10 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (!stat.isFile() || stat.nlink !== 1) throw fail("archive-invalid");
     const s = await metadata(file, name, stat), identity = sourceIdentity();
     if (s?.complete === false) throw fail("backup-incomplete", "该备份已记录为不完整，拒绝导入");
-    if (s?.version && identity.version && s.version.replace(/^v/, "") !== identity.version.replace(/^v/, "") ||
-        s?.commit && identity.commit && s.commit !== identity.commit) {
-      throw fail("version-mismatch", "备份版本/commit 与当前源码不匹配；请准备对应源码后重试，不会自动升级内核");
-    }
-    job.versionWarning = !s?.version || !identity.version || !s?.commit || !identity.commit ? "unknown：版本无法完全核实，已要求明确确认并进行 ZIP 预检" : null;
+    const versionChanged = s?.version && identity.version && s.version.replace(/^v/, "") !== identity.version.replace(/^v/, "") ||
+      s?.commit && identity.commit && s.commit !== identity.commit;
+    job.versionWarning = versionChanged ? "备份来自不同内核版本，按当前官方导入命令恢复私有数据；不会切换源码或运行环境" :
+      !s?.version || !identity.version || !s?.commit || !identity.commit ? "unknown：版本无法完全核实，已要求明确确认并进行 ZIP 预检" : null;
     const filtered = path.join(paths.stateDir, `backup-${randomUUID()}.zip`);
     ctx.temporary.push(filtered);
     const checked = await helper(ctx, "filter", { archive: file, output: filtered });
@@ -438,7 +471,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     job.stateDatabaseBackup = await helper(ctx, "snapshot-db", { id: job.id });
     save();
     if (job.stateDatabaseBackup.path) report(`恢复前数据库已独立保留：${job.stateDatabaseBackup.path}`);
-    await officialBackup(ctx, true);
+    await privateBackup(ctx, true);
     // Persist recoverable bytes and hashes. A mismatch is FAILURE, never a
     // best-effort post-import rewrite that masks a protection breach.
     const guardPaths = [...new Set([...DEFAULT_PROTECTED, ...protectedPaths])];
@@ -465,7 +498,13 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     job.message = "官方数据导入及保护校验完成，已恢复原服务状态";
   }
   async function perform(ctx, kind, params) {
-    if (kind === "backup") { await officialBackup(ctx); job.message = "官方备份完成，ZIP 已校验并保留，不自动删除旧备份"; return; }
+    if (kind === "backup") {
+      await privateBackup(ctx);
+      if (params.keep !== undefined) await retainBackups(ctx, params.keep);
+      job.message = params.keep === undefined ? "私有数据备份完成，ZIP 已校验并保留，不自动删除旧备份" :
+        `私有数据备份完成，保留最近 ${params.keep} 份可信普通备份，本次清理 ${job.retention.deleted} 份；旧格式、保险及未知备份未清理`;
+      return;
+    }
     if (kind === "restore") { await restore(ctx, params.name, params.fingerprint); return; }
     await pause(ctx);
     stage(ctx, "rebuilding");
@@ -505,7 +544,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
         try { await maintenance.resume(null, { signal: ctx.controller.signal }); }
         catch { finalizationFailed("maintenance-release-failed"); }
       }
-      for (const file of ctx.temporary) {
+      for (const file of ctx.retainLock ? [] : ctx.temporary) {
         try { if (optional(file)) fs.unlinkSync(file); }
         catch { finalizationFailed("temporary-cleanup-failed"); }
       }
@@ -517,19 +556,20 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
   }
   async function start(kind, params = {}) {
     if (params.confirm !== true) throw fail("confirmation-required", "必须明确确认操作", 400);
+    if (Object.hasOwn(params, "keep") && (kind !== "backup" || !Number.isSafeInteger(params.keep) || params.keep < 1 || params.keep > 100000)) {
+      throw fail("retention-invalid", "保留份数只用于普通备份，须为 1 至 100000 的整数", 400);
+    }
+    params = { ...params };
     if (kind === "restore") basename(params.name);
     if (stopped || stopping()) throw fail("shutting-down", "服务正在关闭", 503);
-    const before = status();
+    const before = kind === "backup" ? maintenanceStatus() : status();
     if (storageFault || !before.storage.available) throw fail("storage-unavailable", "共享存储不可用", 503);
     if (before.busy) throw fail("operation-busy", "已有操作或未确认结束的写入进程");
     if (persistenceFault) throw fail("state-unavailable", "持久状态不可安全写入，保留停服门禁");
     if (updateBusy()) throw fail("update-busy", "更新正在运行");
     if (kind === "backup" && before.recoveryRequired) throw fail("recovery-required", "请先恢复、重建或明确确认中断状态");
-    if (kind !== "rebuild" && (!before.runtime.sourceReady || !before.runtime.runtimeReady)) {
-      throw fail("kernel-missing", "没有健康的匹配内核，请先重建；仍可查询备份列表和状态");
-    }
-    if (kind !== "rebuild" && String(before.runtime.version || "").replace(/^v/, "") !== "0.23.5") {
-      throw fail("backup-kernel-version", "备份与恢复仅支持 Hermes 0.23.5，请先到更新页将内核升级到 0.23.5；仍可查看和删除已有备份", 409);
+    if (kind === "restore" && (!before.runtime.sourceReady || !before.runtime.runtimeReady)) {
+      throw fail("kernel-missing", "恢复需要可用的内核运行环境，请先重建；仍可备份、查看和删除私有数据备份");
     }
     locations(true);
     initialize(); migrateLegacy();
@@ -545,7 +585,8 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       job = { id: randomUUID(), kind, state: "running", stage: "queued", startedAt: Date.now(), finishedAt: null,
         output: "", message: "", error: "", recoveryRequired: Boolean(previous?.recoveryRequired),
         dataMayBePartial: Boolean(previous?.recoveryRequired && previous?.dataMayBePartial),
-        serviceSnapshot: previous?.recoveryRequired ? previous.serviceSnapshot || null : null };
+        serviceSnapshot: previous?.recoveryRequired ? previous.serviceSnapshot || null : null,
+        ...(params.keep === undefined ? {} : { retention: { keep: params.keep, state: "pending", deleted: 0 } }) };
       save(); active = ctx;
       // Reservation is visible before any await; updateBusy must reciprocate.
       if (updateBusy()) throw fail("update-busy");

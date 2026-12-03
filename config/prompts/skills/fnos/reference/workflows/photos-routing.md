@@ -29,17 +29,19 @@ fnos-cli photos search IMG --filter file_type=photo --limit 20
 
 ### 自然语言 AI 搜索
 
-先检查模型就绪状态：
+直接使用命名命令，自动检查模型后搜索：
 
 ```bash
-fnos-cli photos request post /api/v1/magic-search/ready --yes
-fnos-cli photos request post /api/v1/magic-search/do \
-  --json '{"keyword":"海边日落","antiFilters":[]}' --yes
+fnos-cli photos magic-search "海边日落"
+fnos-cli photos search "海边日落" --ai
 ```
 
-AI 搜索与条件 `photos search` 是不同端点。通常返回 `response.data.list`，没有稳定 `total`，因此只报告本次返回条数。模型缺失、未就绪或不支持查询语言时报告业务错误；文件名搜索的回落结果不能称为 AI 结果。
+两种写法等价，支持 `--exclude-filter name=value`；不支持 `--filter` / `--limit`，无需
+`--yes`。命令校验 HTTP 和业务码，失败时非零退出；模型未就绪或不支持查询语言时停止。
+结果位于 `list`，只报告本次返回条数。从中选择 ID 再取预览。
 
-`photos request` 保留原始信封，即使 `response.code != 0` 也可能退出 0。两次调用都必须满足 `httpStatus` 为 `200..299` 且 `response.code == 0`。从 `response.data.list` 选 ID 再取预览。
+使用通用 `photos request` 排查时，必须自行检查 `httpStatus` 为 `200..299` 且
+`response.code == 0`；原始列表位于 `response.data.list`。完整协议见照片参考文档。
 
 ### 抽样预览
 

@@ -4532,7 +4532,7 @@
   var backupStages = { queued: '等待执行', preflight: '正在预检归档', preparing: '正在准备', 'backing-up': '正在备份', backup: '正在备份',
     pausing: '正在暂停服务', importing: '正在恢复数据', restoring: '正在恢复数据',
     resuming: '正在恢复服务', rebuilding: '正在重建运行环境', dependencies: '正在安装依赖',
-    validating: '正在校验', verifying: '正在校验', 'database-backup': '正在保存当前会话数据库副本', 'safety-backup': '正在备份恢复前的数据',
+    validating: '正在校验', verifying: '正在校验', retaining: '正在清理超额备份', 'database-backup': '正在保存当前会话数据库副本', 'safety-backup': '正在备份恢复前的数据',
     complete: '已完成', done: '已完成', failed: '任务失败', interrupted: '任务中断' };
   // 顺序来自 backup-restore.js 的 perform/restore；普通备份没有暂停/恢复服务步骤。
   var backupStageOrder = {
@@ -4541,11 +4541,12 @@
     rebuild: ['queued', 'pausing', 'rebuilding', 'resuming', 'done']
   };
   var backupStageNames = { queued: '待执行', preflight: '归档预检', pausing: '暂停服务', 'database-backup': '数据库副本',
-    'safety-backup': '业务备份', 'backing-up': '写入备份', verifying: '校验备份', importing: '导入与检查', rebuilding: '重建环境', resuming: '恢复服务', done: '完成' };
+    'safety-backup': '业务备份', 'backing-up': '写入备份', verifying: '校验备份', retaining: '清理超额备份', importing: '导入与检查', rebuilding: '重建环境', resuming: '恢复服务', done: '完成' };
   function backupEl(id){ return document.getElementById(id); }
   function backupButtonLabel(id, text){ backupEl(id).querySelector('.backup-button-label').textContent = text; }
   function renderBackupStages(job){
     var order = job && job.state === 'running' && backupRunning() && backupStageOrder[job.kind];
+    if(order && job.kind === 'backup' && job.retention) order = order.slice(0, -1).concat('retaining', 'done');
     var box = backupEl('backupSteps'), track = backupEl('backupStageTrack');
     backupEl('backupStagePanel').hidden = !order;
     if(!order){
@@ -4555,7 +4556,7 @@
       backupEl('backupStageNote').textContent = ''; return;
     }
     var stale = !!(backupView.statusError || backupView.uncertain || backupView.awaiting || backupView.sending);
-    var signature = JSON.stringify([job.id, job.kind, job.stage, stale]);
+    var signature = JSON.stringify([job.id, job.kind, job.stage, !!job.retention, stale]);
     if(backupView.renderedStages === signature) return;
     backupView.renderedStages = signature;
     var index = order.indexOf(job.stage);
@@ -4616,10 +4617,11 @@
     if(backupRecoveryRequired() || !s.storage.available) return false;
     if(kind === 'delete') return backupView.listed && !backupView.listError;
     if(kind === 'rebuild') return s.runtime.sourceReady && !backupView.editing;
-    if(backupView.editing || !s.runtime.sourceReady || !s.runtime.runtimeReady || String(s.runtime.version || '').replace(/^v/, '') !== '0.23.5') return false;
-    if(kind === 'restore') return backupDetailReady() && backupView.detail.complete !== false &&
+    if(backupView.editing) return false;
+    if(kind === 'backup') return true;
+    if(kind === 'restore') return s.runtime.sourceReady && s.runtime.runtimeReady && backupDetailReady() && backupView.detail.complete !== false &&
       backupView.files.some(function(file){ return file.name === backupView.selected && file.complete !== false; });
-    return kind === 'backup';
+    return false;
   }
   function backupSize(bytes){
     if(bytes === null || bytes === undefined || bytes === '') return '大小未知';
@@ -4944,7 +4946,7 @@
     backupEl('backupDeleteSelected').disabled = !backupCan('delete') || !backupView.deleteSelection.size;
     backupEl('backupEditDone').disabled = !!backupView.sending;
     backupEl('backupListNote').textContent = !backupView.listed ? '尚未读到备份列表，请刷新状态与列表。' :
-      !backupView.files.length ? '暂无备份。运行环境就绪后可立即备份；已有共享目录中的备份会在这里显示。' :
+      !backupView.files.length ? '暂无备份。共享目录可用且没有任务占用时可立即备份，无需内核；已有共享目录中的备份会在这里显示。' :
       backupView.editing ? '已选择 ' + backupView.deleteSelection.size + ' 份待删除备份。删除还需二次确认；取消/完成会清空删除选择。无有效 SHA 指纹的文件不能选择。' :
       '选一份备份可以查看它包含的内容。恢复前会再校验一次文件，不完整的备份不能恢复。';
     backupEl('backupListError').textContent = backupView.listError;
@@ -4970,9 +4972,9 @@
     backupEl('backupDir').textContent = s ? s.storage.backupDir || '未就绪' : '待检测';
     backupEl('backupRuntime').textContent = !s ? '待检测' :
       (backupView.statusError || backupView.uncertain ? '状态待确认；上次读取：' : '') +
-      (!s.runtime.sourceReady ? '本机没有源码，请到更新页构建更新环境' : !s.runtime.runtimeReady ? '运行环境未就绪，可重建' : String(s.runtime.version || '').replace(/^v/, '') !== '0.23.5' ? '请先将内核升级到 0.23.5 后使用备份' : '源码与运行环境已就绪') +
+      (!s.runtime.sourceReady ? '本机没有源码，仍可备份；恢复前请到更新页构建更新环境' : !s.runtime.runtimeReady ? '运行环境未就绪，可重建；仍可备份，恢复需要健康运行环境' : '源码与运行环境已就绪') +
       (s.runtime.version ? '（' + s.runtime.version + '）' : '');
-    backupEl('backupRuntime').dataset.tone = s && s.runtime.sourceReady && s.runtime.runtimeReady && String(s.runtime.version || '').replace(/^v/, '') === '0.23.5' &&
+    backupEl('backupRuntime').dataset.tone = s && s.runtime.sourceReady && s.runtime.runtimeReady &&
       !backupView.statusError && !backupView.uncertain && !s.error && !s.runtime.error && !s.storage.error ? 'ok' : '';
     backupEl('backupRuntimeReason').textContent = s ? [s.storage.error, s.runtime.reason].filter(Boolean).join('；') : '';
     var knownSizes = backupView.files.every(function(file){ return file.size !== null && file.size !== undefined && file.size !== '' && Number.isFinite(Number(file.size)) && Number(file.size) >= 0; });
@@ -4984,8 +4986,7 @@
     backupEl('backupGate').textContent = recovery ? '维护暂停：请先检查输出和数据，再确认解除暂停。' :
       byKernel ? maintenanceLabel() + '，完成后可备份、恢复或删除。' :
       backupRunning() ? '后台任务忙，暂时不能备份、恢复或删除。' : !s ? '' : !s.storage.available ? '共享目录不可用，请检查后刷新。' :
-      !s.runtime.sourceReady || !s.runtime.runtimeReady ? '备份与恢复需要健康运行环境；仍可查看备份并编辑删除。' :
-      String(s.runtime.version || '').replace(/^v/, '') !== '0.23.5' ? '备份与恢复仅支持 Hermes 0.23.5，请先到更新页升级内核；仍可查看和删除已有备份。' : '';
+      !s.runtime.sourceReady || !s.runtime.runtimeReady ? '仍可备份、查看和编辑删除；恢复需要健康运行环境。' : '';
     backupEl('backupDeleteResult').textContent = backupView.deleteResult;
     backupEl('backupCreate').disabled = !backupCan('backup');
     backupEl('backupRestore').disabled = !backupCan('restore');
@@ -5299,7 +5300,13 @@
     backupView.choice = { kind: kind, name: backupView.selected, file: JSON.stringify(file), root: backupView.status.storage.root,
       detail: detail, fingerprint: detail && detail.fingerprint, job: backupView.status.job && backupView.status.job.id };
     backupEl('backupConfirmTitle').textContent = kind === 'backup' ? '立即备份' : kind === 'restore' ? '恢复所选备份' : kind === 'rebuild' ? '重建运行环境' : '确认后解除暂停';
-    backupEl('backupConfirmDescription').textContent = descriptions[kind];
+    var versionNote = '';
+    if(detail){
+      var archivedVersion = detail.version, currentVersion = backupView.status.runtime.version;
+      if(!archivedVersion || archivedVersion === 'unknown' || !currentVersion) versionNote = ' 备份版本无法核实，将按当前内核的导入规则恢复。';
+      else if(String(archivedVersion).replace(/^v/, '') !== String(currentVersion).replace(/^v/, '')) versionNote = ' 备份与当前内核版本不同，将按当前内核的导入规则恢复。';
+    }
+    backupEl('backupConfirmDescription').textContent = descriptions[kind] + versionNote;
     backupEl('backupConfirmName').textContent = kind === 'restore' ? '备份文件：' + backupView.choice.name : '';
     backupEl('backupConfirmScope').hidden = !detail;
     backupEl('backupConfirmContents').replaceChildren();

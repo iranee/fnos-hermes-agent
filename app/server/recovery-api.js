@@ -54,8 +54,9 @@ export function createBackupControlApi({ service }) {
         ? json({ ok: true, ...service.status() })
         : json({ ok: true, backups: await service.list() });
       const body = await readBody(req);
-      if (body.confirm !== true || Object.keys(body).some(key => key !== "confirm")) throw fail("创建备份只接受 confirm=true，不支持指定目录或其他操作");
-      return json({ ok: true, ...await service.startBackup({ confirm: true }) }, 202);
+      if (body.confirm !== true || Object.keys(body).some(key => !["confirm", "keep"].includes(key))) throw fail("创建备份只接受 confirm=true 和可选 keep，不支持指定目录或其他操作");
+      if (Object.hasOwn(body, "keep") && (!Number.isSafeInteger(body.keep) || body.keep < 1 || body.keep > 100000)) throw fail("保留份数须为 1 至 100000 的整数");
+      return json({ ok: true, ...await service.startBackup(body) }, 202);
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 503;
       return json({ ok: false, error: error.message || "备份操作失败，请查询状态核实" }, status);

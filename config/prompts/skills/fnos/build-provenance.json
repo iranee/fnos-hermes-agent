@@ -1,44 +1,44 @@
 {
   "schema": 1,
-  "version": "0.6.2",
-  "commit": "ca15514d681ad83fcb98726cbe3c88ed3a5551fe",
-  "sourceSha256": "6a88bdc40ee03375bd138be676f0a2bc347c910461a0be7d3b21b25f52d86ee7",
+  "version": "0.7.0",
+  "commit": "998e0dfd0c93515e36b0ff0d8647b9c51fd67ba7",
+  "sourceSha256": "9550b92c47b9528f556e8be9eb6039250770dbfa3a548450e1940d86e5c9f0b0",
   "binaries": {
     "darwin-arm64": {
       "target": "aarch64-apple-darwin",
       "file": "bin/trim-cli-darwin-arm64",
-      "version": "0.6.2",
-      "sha256": "a0a68f3e24d946300b3a770db8d6616709fd047def2e45db2573d026cd87d13d"
+      "version": "0.7.0",
+      "sha256": "b8d2cac1e273979cb7df7214eef9661f150f44a23b2124bf3d0b10358dea649f"
     },
     "darwin-x64": {
       "target": "x86_64-apple-darwin",
       "file": "bin/trim-cli-darwin-x64",
-      "version": "0.6.2",
-      "sha256": "d2228a8ff68174a215b044611bd855794eaff1e130dfc7a1e52f7189d6c5c450"
+      "version": "0.7.0",
+      "sha256": "85feeacf40d3f48d6f6217f2f56eec299e392012fdb22712848a827550a6f695"
     },
     "linux-arm64": {
       "target": "aarch64-unknown-linux-gnu",
       "file": "bin/trim-cli-linux-arm64",
-      "version": "0.6.2",
-      "sha256": "be0ae717c115b3f621ef18a12b884684b062e58ec796b0d018d7ab0c1d604e0c"
+      "version": "0.7.0",
+      "sha256": "f4ab12d894fcbf328733b4d3ed0fa4cda604b2f3627d65d83e369f8e0f81fb93"
     },
     "linux-x64": {
       "target": "x86_64-unknown-linux-gnu",
       "file": "bin/trim-cli-linux-x64",
-      "version": "0.6.2",
-      "sha256": "08e6cd9f3017ce55b6d864ab304aba9d054b6a2af9d421a648e4d13ac62b0572"
+      "version": "0.7.0",
+      "sha256": "6d4d110cf3aedc0e5d5c6df305de1c0e9b4342547a8f2294fce4e63e135aea38"
     },
     "windows-arm64": {
       "target": "aarch64-pc-windows-gnullvm",
       "file": "bin/trim-cli-windows-arm64.exe",
-      "version": "0.6.2",
-      "sha256": "9357a6f58e5b419be5f906d3fc1655a354eb8ebfc2588129fb676b59990b9673"
+      "version": "0.7.0",
+      "sha256": "e9337a08777f0a5a88e401a72a6d457931b50ac310d854441c7ff0e14b60c481"
     },
     "windows-x64": {
       "target": "x86_64-pc-windows-gnullvm",
       "file": "bin/trim-cli-windows-x64.exe",
-      "version": "0.6.2",
-      "sha256": "890f4aaa5d187f6b038848e8264dbc0d6421b4b79dbb9d83ecaf9a1ef11d28d0"
+      "version": "0.7.0",
+      "sha256": "30abdf3e074118d5e27063e21c5c2dc6e82a285ad591d577f8f47017da3fb242"
     }
   }
 }

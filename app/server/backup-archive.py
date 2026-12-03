@@ -1,10 +1,4 @@
-"""Bounded stdlib-only preflight for the pinned Hermes full-ZIP format.
-
-v0.23.4 full ZIPs have no archive manifest: backup_restore validates markers,
-strips a single hermes/.hermes prefix, and zipfile verifies each member's CRC.
-Snapshot-directory manifest.json is a DIFFERENT official format. Never rewrite
-payloads or invent a restore protocol here; the official importer owns writes.
-"""
+"""Create private-data ZIPs and validate archives for the official importer."""
 from contextlib import closing
 import base64
 import hashlib
@@ -16,6 +10,7 @@ import shutil
 import stat
 import sqlite3
 import time
+import tempfile
 import struct
 import sys
 import unicodedata
@@ -31,6 +26,7 @@ BLOCKED = frozenset({
     ".uv-cache",
     "node", "node_modules", "__pycache__", ".cache", "cache", ".local", ".config",
     ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hermes",
+    "checkpoints", "browser-profiles", "browser-profile",
 })
 BLOCKED_NAMES = frozenset({
     ".monitor_token", "monitor.token", "dashboard.token", "webapp.token", "active.json",
@@ -56,7 +52,7 @@ def parts(name):
 
 
 def detect_prefix(names):
-    # Exactly the pinned official _detect_prefix, not os.path.commonprefix.
+    # Match the official single-wrapper rule, not os.path.commonprefix.
     first = {n.split("/")[0] for n in names if not n.endswith("/") and "/" in n}
     return next(iter(first)) + "/" if len(first) == 1 and first <= {"hermes", ".hermes"} else ""
 
@@ -73,7 +69,7 @@ def excluded(relative, extra=()):
     if lowered[0] in {"portal-recovery", "lost+found"}:
         return True
     root_entry = lowered[2] if len(lowered) >= 3 and lowered[0] == "profiles" else lowered[0]
-    if root_entry in {"installs", "tools"}:  # pinned PM_RUNTIME_ROOT_DIRS (cache is below)
+    if root_entry in {"installs", "tools", "browser_profiles", "bws_cache.json", "bws_cache.enc.json", "op_cache.json", "photon-sidecar.json"}:
         return True
     if any(s in BLOCKED or s.startswith((".fnos-", ".hermes-runtime", ".hermes-source", ".recovery-")) for s in lowered):
         return True
@@ -173,7 +169,10 @@ def inspect_archive(spec, output=None):
         members = z.infolist()
         if not members or len(members) > limits["entries"]:
             raise ValueError("empty archive or entry limit exceeded")
+        snapshot = spec.get("snapshot", False)
         prefix = detect_prefix([m.filename for m in members])
+        if snapshot and output:
+            raise ValueError("snapshot verification does not produce an import ZIP")
         targets, all_names, retained = {}, set(), []
         total = 0
         for m in members:
@@ -191,7 +190,7 @@ def inspect_archive(spec, output=None):
             total += m.file_size
             if total > limits["total"]:
                 raise ValueError("total expansion limit exceeded")
-            rel = mapped(m.filename, prefix).rstrip("/")
+            rel = (m.filename.removeprefix(prefix) if snapshot else mapped(m.filename, prefix)).rstrip("/")
             if not rel:  # wrapper directory, not an import target
                 continue
             parts(rel)
@@ -200,22 +199,22 @@ def inspect_archive(spec, output=None):
                 raise ValueError("duplicate final target")
             targets[key] = m.is_dir()
             if not m.is_dir() and not excluded(rel, extra):
-                no_links(root / rel, root)
+                if not snapshot:
+                    no_links(root / rel, root)
                 retained.append((m, rel))
         for key in targets:
             components = key.split("/")
             for n in range(1, len(components)):
                 if targets.get("/".join(components[:n])) is False:
                     raise ValueError("file/directory final-target collision")
-        if not any(Path(rel).name in {"config.yaml", ".env", "state.db"} for _, rel in retained):
+        if not spec.get("snapshot") and not any(Path(rel).name in {"config.yaml", ".env", "state.db"} for _, rel in retained):
             raise ValueError("not a usable Hermes backup after filtering")
-        # Strip only the detected wrapper. Preserve _external membership: the
-        # official importer deliberately handles external files differently
-        # (notably external .db files). HOME == HERMES_HOME only joins targets.
+        # Do not turn a local `_external` directory into a legacy external entry.
+        preserve_prefix = prefix if any(rel.startswith("_external/") for _, rel in retained) else ""
         def output_name(member, rel):
-            return member.filename if member.filename.startswith("_external/") else rel
+            return member.filename if member.filename.startswith("_external/") else preserve_prefix + rel
         out_prefix = detect_prefix([output_name(m, rel) for m, rel in retained])
-        if any(mapped(output_name(m, rel), out_prefix) != rel for m, rel in retained):
+        if not snapshot and any(mapped(output_name(m, rel), out_prefix) != rel for m, rel in retained):
             raise ValueError("ambiguous prefix after filtering")
         if output:
             out = Path(output)
@@ -238,7 +237,7 @@ def inspect_archive(spec, output=None):
                     h.update(chunk)
             if count != m.file_size:
                 raise ValueError("truncated member")
-            if Path(mapped(m.filename, prefix)).name == ".env" and not excluded(mapped(m.filename, prefix), extra):
+            if not spec.get("snapshot") and Path(mapped(m.filename, prefix)).name == ".env" and not excluded(mapped(m.filename, prefix), extra):
                 if m.file_size > 1024 * 1024:
                     raise ValueError("dotenv too large to validate source pointers")
                 data = z.read(m)
@@ -279,6 +278,132 @@ def inspect_archive(spec, output=None):
     if output:
         result["filteredSha256"] = digest_file(output)
     return result
+
+
+def create_archive(spec):
+    root = Path(spec["dataDir"]).resolve(strict=True)
+    state = Path(spec["stateDir"]).resolve(strict=True)
+    output = Path(spec["archive"])
+    no_links(output.parent, Path(output.anchor))
+    if not output.parent.is_dir() or output.exists() or output.is_symlink():
+        raise ValueError("备份目标已存在或目录不可用")
+    extra = spec.get("protectedPaths", [])
+    files, total, skipped = [], 0, 0
+    def sqlite_sidecars(file):
+        return tuple(Path(str(file) + suffix) for suffix in ("-wal", "-shm", "-journal"))
+
+    def sqlite_source(file, before):
+        no_links(file.parent, root)
+        opened = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(opened, "rb") as stream:
+            actual = os.fstat(stream.fileno())
+            if not stat.S_ISREG(actual.st_mode) or (actual.st_dev, actual.st_ino) != (before.st_dev, before.st_ino):
+                raise ValueError("备份过程中源文件被替换")
+            magic = stream.read(16) == b"SQLite format 3\x00"
+        return magic or file.name in {"state.db", "shared-state.db"}
+
+    def checked_sidecars(file):
+        no_links(file, root)
+        sidecars = sqlite_sidecars(file)
+        for sidecar in sidecars:
+            no_links(sidecar, root)
+        return sidecars
+
+    def scan(folder):
+        nonlocal total, skipped
+        no_links(folder, root)
+        sidecars = set()
+        with os.scandir(folder) as entries:
+            # Each base name sorts before its own suffixes. Classify the base
+            # first so a live sidecar is never read as a separate source file.
+            for entry in sorted(entries, key=lambda entry: os.path.normcase(entry.name)):
+                file = Path(entry.path)
+                rel = file.relative_to(root).as_posix()
+                if file in sidecars or excluded(rel, extra):
+                    continue
+                s = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(s.st_mode) or getattr(s, "st_file_attributes", 0) & 0x400:
+                    skipped += 1
+                elif stat.S_ISDIR(s.st_mode):
+                    scan(file)
+                elif stat.S_ISREG(s.st_mode):
+                    total += s.st_size
+                    if len(files) >= LIMITS["entries"] or total > LIMITS["total"] or s.st_size > LIMITS["member"]:
+                        raise ValueError("私有数据超过当前 ZIP 容量上限")
+                    sqlite = sqlite_source(file, s)
+                    if sqlite:
+                        sidecars.update(checked_sidecars(file))
+                    files.append((file, rel, s, sqlite))
+                else:
+                    skipped += 1
+
+    no_links(root, Path(root.anchor))
+    no_links(state, Path(state.anchor))
+    scan(root)
+    if not files:
+        raise ValueError("当前私有目录没有可备份的文件")
+    if shutil.disk_usage(output.parent).free < total + LIMITS["reserve"]:
+        raise ValueError("备份目录剩余空间不足")
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w+b") as raw, tempfile.TemporaryDirectory(prefix="backup-", dir=state) as tmp:
+        expanded = 0
+        with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
+            for index, (file, rel, before, sqlite) in enumerate(files):
+                source = file
+                if sqlite_source(file, before) != sqlite:
+                    raise ValueError("备份过程中源数据库分类发生变化，请稍后重试")
+                if sqlite:
+                    checked_sidecars(file)
+                    current = regular(file)
+                    if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
+                        raise ValueError("备份过程中源数据库被替换")
+                    source = Path(tmp) / f"{index}.db"
+                    deadline = time.monotonic() + 120
+                    def progress(*_):
+                        if time.monotonic() > deadline:
+                            raise ValueError("数据库快照超时，备份未完成")
+                        if source.stat().st_size > LIMITS["member"] or expanded + source.stat().st_size > LIMITS["total"]:
+                            raise ValueError("数据库快照超过当前 ZIP 容量上限")
+                    with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=5)) as live:
+                        with closing(sqlite3.connect(source, timeout=5)) as saved:
+                            live.backup(saved, pages=256, progress=progress, sleep=0.05)
+                            if saved.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                                raise ValueError("数据库快照校验失败")
+                opened = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(opened, "rb") as stream:
+                    actual = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(actual.st_mode) or source == file and (actual.st_dev, actual.st_ino) != (before.st_dev, before.st_ino):
+                        raise ValueError("备份过程中源文件被替换")
+                    expanded += actual.st_size
+                    if actual.st_size > LIMITS["member"] or expanded > LIMITS["total"]:
+                        raise ValueError("私有数据超过当前 ZIP 容量上限")
+                    info = zipfile.ZipInfo.from_file(source, arcname="hermes/" + rel, strict_timestamps=False)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info._compresslevel = 1
+                    info.external_attr = (stat.S_IFREG | 0o600) << 16
+                    count = 0
+                    with archive.open(info, "w", force_zip64=True) as member:
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                            count += len(chunk)
+                            if count > actual.st_size or count > LIMITS["member"]:
+                                raise ValueError("备份过程中源文件大小发生变化")
+                            member.write(chunk)
+                    after = file.lstat()
+                    if count != actual.st_size or not stat.S_ISREG(after.st_mode) or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                        raise ValueError("备份过程中源文件被替换或读取不完整")
+                    if source == file and (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                        raise ValueError("备份过程中业务文件被修改，请稍后重试")
+                if source != file:
+                    source.unlink()
+        raw.flush()
+        os.fsync(raw.fileno())
+    if os.name != "nt":
+        fd = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return {"files": len(files), "skipped": skipped}
 
 
 def protected_receipt(spec):
@@ -386,7 +511,9 @@ def main():
         if receipt.parent.resolve(strict=True) != state or not re.fullmatch(r"backup-[a-f0-9-]+\.protected\.json", receipt.name):
             raise ValueError("protection receipt must be inside stateDir")
         no_links(receipt, state)
-    if mode == "snapshot-db":
+    if mode == "create":
+        result = create_archive(spec)
+    elif mode == "snapshot-db":
         result = snapshot_database(spec)
     elif mode in {"inspect", "filter"}:
         result = inspect_archive(spec, spec.get("output") if mode == "filter" else None)

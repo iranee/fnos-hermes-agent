@@ -519,12 +519,24 @@ def runtime_version():
             "commit": info.commit, "root": str(expected)}
 
 
-def default_config_snapshot(home):
+def listener_effective_document(config):
+    from hermes_cli.config import (DEFAULT_CONFIG, _canonicalize_config, _deep_merge,
+                                   _expand_env_vars, _merge_managed_overlay)
+
+    # load_config_readonly() still creates good-config backups on a cold read.
+    # Use its pure resolution steps for listener probes, without touching its cache.
+    document = _canonicalize_config(_deep_merge(copy.deepcopy(DEFAULT_CONFIG), config))
+    return _merge_managed_overlay(_expand_env_vars(document))[0]
+
+
+def default_config_snapshot(home, *, readonly=False):
     from hermes_cli import managed_scope
     from hermes_cli.config import (FailedConfigRead, get_config_path, load_config_readonly,
                                    require_readable_config_before_write)
 
     path = home / "config.yaml"
+    if readonly and os.environ.get("HERMES_CONFIG_BACKEND", "file") != "file":
+        raise ControlError("Listener configuration requires the file backend; no settings changed", 409)
     if Path(get_config_path()).resolve() != path.resolve():
         raise ControlError("Effective configuration does not belong to this Gateway home", 409)
 
@@ -537,7 +549,17 @@ def default_config_snapshot(home):
             return None
 
     raw = read_bytes(path)
-    config = require_readable_config_before_write(path)
+    if readonly:
+        try:
+            config = managed_scope.fast_safe_load(raw.decode("utf-8-sig")) if raw is not None else {}
+            if config is None:
+                config = {}
+            if not isinstance(config, dict):
+                raise ValueError("not a mapping")
+        except Exception as exc:
+            raise ControlError("Existing config.yaml is unreadable or invalid; file preserved", 409) from exc
+    else:
+        config = require_readable_config_before_write(path)
     directory = managed_scope.get_managed_dir()
     if directory is None:
         # The official resolver uses is_dir(), which can hide access errors.
@@ -555,14 +577,17 @@ def default_config_snapshot(home):
                 raise ControlError("Managed scope cannot be resolved as a directory", 409)
     managed_raw = read_bytes(directory / "config.yaml") if directory is not None else None
     # Use the pinned core's parser, not its fail-open loader as proof of absence.
-    managed = managed_scope.fast_safe_load(managed_raw.decode("utf-8-sig")) if managed_raw is not None else {}
+    try:
+        managed = managed_scope.fast_safe_load(managed_raw.decode("utf-8-sig")) if managed_raw is not None else {}
+    except Exception as exc:
+        raise ControlError("Managed configuration is unreadable or invalid; file preserved", 409) from exc
     if managed is None:
         managed = {}
     if not isinstance(managed, dict):
         raise ControlError("Managed configuration must be a mapping; file preserved", 409)
     if managed_scope.load_managed_config() != managed:
         raise ControlError("Managed configuration could not be verified; file preserved", 409)
-    effective = load_config_readonly()
+    effective = listener_effective_document(config) if readonly else load_config_readonly()
     if isinstance(effective, FailedConfigRead):
         raise ControlError("Effective configuration could not be read; file preserved", 409)
     # Never modify the official read-only cache or materialize its defaults/overlay.
@@ -576,8 +601,251 @@ def default_config_snapshot(home):
     return documents, (raw, directory, managed_raw)
 
 
+def valid_port(value, name):
+    if type(value) is not int or not 1 <= value <= 65535:
+        raise ValueError(f"{name} must be an integer port (1-65535)")
+    return value
+
+
+def api_config_layers(document):
+    # Resolve just this adapter: no plugin discovery, credentials bridge or environment writes.
+    def mapping(parent, key):
+        value = parent.get(key, {})
+        if not isinstance(value, dict):
+            raise ControlError("API listener configuration must be a mapping; file preserved", 409)
+        return value
+
+    def layer(section):
+        platforms = mapping(section, "platforms")
+        result = {"platforms": {}}
+        for parent, target in ((platforms, result["platforms"]), (section, result)):
+            if "api_server" in parent:
+                block = mapping(parent, "api_server")
+                mapping(block, "extra")
+                target["api_server"] = copy.deepcopy(block)
+        return result
+
+    return layer(document), layer(mapping(document, "gateway"))
+
+
+def listener_snapshot(home):
+    snapshot = default_config_snapshot(home, readonly=True)
+    for document in snapshot[0]:
+        api_config_layers(document)
+    path = home / "gateway.json"
+    try:
+        legacy_raw = path.read_bytes()
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ControlError("Legacy Gateway configuration is unreadable; file preserved", 409)
+        legacy_raw = None
+    try:
+        legacy = json.loads(legacy_raw.decode("utf-8-sig")) if legacy_raw is not None else {}
+        if not isinstance(legacy, dict):
+            raise ValueError("not a mapping")
+        api_config_layers(legacy)
+    except (ValueError, UnicodeError) as exc:
+        raise ControlError("Legacy Gateway configuration is invalid; file preserved", 409) from exc
+    return snapshot, legacy, legacy_raw
+
+
+def resolved_listener_settings(home, effective, managed, legacy):
+    from gateway.config import Platform, PlatformConfig, _getenv_str, _has_usable_api_server_key
+    from gateway.config_loader import (merge_platform_sections, snapshot_authored_extra,
+                                       _apply_managed_extra, bridge_platform_shared_keys)
+    from gateway.platforms._shared import coerce_port
+    from gateway.webapp_listener import webapp_settings
+    from hermes_cli.config import _expand_env_vars
+
+    top, nested = api_config_layers(effective)
+    legacy_top, _ = api_config_layers(legacy)
+    platforms = merge_platform_sections(top, nested, legacy_top)
+    authored = snapshot_authored_extra(merge_platform_sections(top, nested, {}))
+    managed_top, managed_nested = api_config_layers(_expand_env_vars(managed))
+    _apply_managed_extra(authored, {**managed_top, "gateway": managed_nested}, platforms)
+    bridge_platform_shared_keys(top, nested["platforms"], {}, platforms, [Platform.API_SERVER], authored=authored)
+    extra = PlatformConfig.from_dict(platforms.get("api_server", {})).extra
+    # config_env._api_server applies these overrides only with a usable environment key.
+    if _has_usable_api_server_key(_getenv_str("API_SERVER_KEY")):
+        if _getenv_str("API_SERVER_HOST"):
+            extra["host"] = _getenv_str("API_SERVER_HOST")
+        if _getenv_str("API_SERVER_PORT"):
+            with contextlib.suppress(ValueError):
+                extra["port"] = int(_getenv_str("API_SERVER_PORT"))
+    # Same fallback/coercion as api_server.listen_address, without importing its HTTP adapter.
+    host = extra.get("host", os.environ.get("API_SERVER_HOST", "127.0.0.1"))
+    port = extra.get("port")
+    port = coerce_port(os.environ.get("API_SERVER_PORT", "8642") if port is None else port, 8642)
+    if not isinstance(host, str):
+        raise ControlError("API listener host must be text; file preserved", 409)
+    settings = webapp_settings(home, document=effective)
+    return {"gateway": {"host": host, "port": port},
+            "webapp": {"host": settings.host, "port": settings.port, "enabled": settings.enabled}}
+
+
+def listener_settings(home):
+    snapshot, legacy, _ = listener_snapshot(home)
+    _, managed, effective = snapshot[0]
+    return resolved_listener_settings(home, effective, managed, legacy)
+
+
+def require_unaliased_listener_config(config):
+    # The upstream round-trip writer updates aliases in place. It cannot change an
+    # aliased listener mapping independently without also editing another setting.
+    platforms = config.get("platforms", {})
+    api = platforms.get("api_server", {})
+    targets = {id(value) for value in (config, platforms, api, api.get("extra", {}), config.get("webapp", {}))}
+    seen = set()
+
+    def visit(value):
+        if not isinstance(value, (dict, list)):
+            return
+        identity = id(value)
+        if identity in seen:
+            if identity in targets:
+                raise ControlError("Listener settings share YAML aliases; separate them before changing ports; file preserved", 409)
+            return
+        seen.add(identity)
+        for child in value.values() if isinstance(value, dict) else value:
+            visit(child)
+
+    visit(config)
+
+
+def configure_ports(home, payload):
+    from gateway.status import get_running_pid, _is_gateway_runtime_lock_active_strict
+    from hermes_cli.config import atomic_config_replace
+
+    if not isinstance(payload, dict) or set(payload) != {"gateway", "webapp"}:
+        raise ValueError("configure-ports requires only gateway and webapp ports")
+    ports = {key: valid_port(payload[key], key) for key in ("gateway", "webapp")}
+
+    def require_stopped():
+        # A held lock with an unidentifiable owner is not proof of a stopped Gateway.
+        if get_running_pid(cleanup_stale=False) or _is_gateway_runtime_lock_active_strict(home / "gateway.lock"):
+            raise ControlError("Gateway must be stopped before changing listener ports", 409)
+
+    # 按下次启动的端口校验，避免父进程的旧环境变量挡住换号。
+    previous_port = os.environ.get("API_SERVER_PORT")
+    os.environ["API_SERVER_PORT"] = str(ports["gateway"])
+    try:
+        require_stopped()
+        snapshot = listener_snapshot(home)
+        (documents, _), legacy, _ = snapshot
+        config, managed, effective = documents
+        before = resolved_listener_settings(home, effective, managed, legacy)
+        require_unaliased_listener_config(config)
+        updated = copy.deepcopy(config)
+        platforms = dict(updated.get("platforms", {}))
+        api = dict(platforms.get("api_server", {}))
+        api["port"] = ports["gateway"]
+        if "port" in api.get("extra", {}):
+            api["extra"] = {**api["extra"], "port": ports["gateway"]}
+        platforms["api_server"] = api
+        updated["platforms"] = platforms
+        updated["webapp"] = {**updated.get("webapp", {}), "port": ports["webapp"]}
+        expected = copy.deepcopy(before)
+        for name, port in ports.items():
+            expected[name]["port"] = port
+        proposed = resolved_listener_settings(home, listener_effective_document(updated), managed, legacy)
+        if proposed != expected:
+            raise ControlError("Requested listener ports cannot take effect without changing managed, environment or other listener settings; file preserved", 409)
+        if listener_snapshot(home) != snapshot:
+            raise ControlError("Configuration changed before listener port setup; retry after edits finish", 409)
+        require_stopped()
+        changed = updated != config
+        if changed:
+            atomic_config_replace(home / "config.yaml", updated)
+        # A late overlay/backend change must not be reported as a successful port change.
+        if listener_settings(home) != expected:
+            raise ControlError("Listener ports did not take effect; configuration changed during setup", 409)
+        return {"changed": changed, **expected}
+    finally:
+        if previous_port is None:
+            os.environ.pop("API_SERVER_PORT", None)
+        else:
+            os.environ["API_SERVER_PORT"] = previous_port
+
+
+def listener_url_port(value):
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            address = urlsplit(value)
+            if (address.scheme in {"http", "https"} and address.hostname and address.port
+                    and address.username is None and address.password is None):
+                return valid_port(address.port, "runtime listener")
+    return None
+
+
+def legacy_listener_port(pid, settings, status):
+    # 旧内核缺少 listener_base 时，候选端口必须由本进程的真实监听确认。
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        process = psutil.Process(pid)
+        candidates = {settings["gateway"]["port"]}
+        # Consume only this field; never return/log the process environment.
+        env_port = process.environ().get("API_SERVER_PORT", "")
+        with contextlib.suppress(ValueError):
+            candidates.add(valid_port(int(env_port), "process API port"))
+        webapp_ports = {settings["webapp"]["port"], listener_url_port(status.get("url"))}
+        listening = {connection.laddr[1] for connection in process.net_connections(kind="tcp")
+                     if connection.status == psutil.CONN_LISTEN and connection.laddr}
+        matched = (candidates & listening) - webapp_ports
+        if len(matched) == 1 and process.is_running():
+            return matched.pop()
+    except (psutil.Error, OSError, AttributeError, NotImplementedError):
+        # Missing privileges or an exiting/reused process prove no listener.
+        pass
+    return None
+
+
+def listener_status(home):
+    from gateway.status import get_running_pid, read_runtime_status, get_runtime_status_running_pid
+
+    settings = listener_settings(home)
+    try:
+        status = execute(home, "status", {})
+    except (OSError, ControlError) as exc:
+        # Control readiness is not API-listener readiness. Keep a verified PID
+        # and allow its runtime bind error to be observed even if control times out.
+        pid = get_running_pid(cleanup_stale=False)
+        status = {"pid": pid, "state": "starting" if pid else "unknown",
+                  "reason": type(exc).__name__, "control_ready": False}
+    pid = status.get("pid")
+    gateway = {"state": "starting" if pid else "unknown", "error_code": None, "port": None}
+    runtime = read_runtime_status(home / "gateway_state.json")
+    if (pid and isinstance(runtime, dict)
+            and get_runtime_status_running_pid(runtime, expected_home=home) == pid
+            and get_running_pid(cleanup_stale=False) == pid):
+        platforms = runtime.get("platforms")
+        api = platforms.get("api_server") if isinstance(platforms, dict) else None
+        # A fresh gateway header can still contain a predecessor's platform entry.
+        if (isinstance(api, dict) and api.get("writer_pid", pid) == pid
+                and api.get("writer_start_time", runtime.get("start_time")) == runtime.get("start_time")):
+            state = api.get("state")
+            if isinstance(state, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", state):
+                gateway["state"] = state
+            code = api.get("error_code")
+            if state != "connected" and isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", code):
+                gateway["error_code"] = code
+            if state == "connected":
+                port = (listener_url_port(api["listener_base"]) if "listener_base" in api
+                        else legacy_listener_port(pid, settings, status))
+                # 查询监听期间也可能重启，采集后再次核实 PID 与启动时间。
+                if (port is not None and get_runtime_status_running_pid(runtime, expected_home=home) == pid
+                        and get_running_pid(cleanup_stale=False) == pid):
+                    gateway["port"] = port
+    return {"pid": pid, "gateway": gateway,
+            "webapp": {"state": status.get("state", "unknown"), "url": status.get("url"),
+                       "reason": status.get("reason"), "control_ready": status.get("control_ready") is True}}
+
+
 def configure_default(home):
     from gateway.status import get_running_pid
+    from gateway.webapp_listener import configured_port
     from hermes_cli.config import atomic_config_replace
 
     def require_stopped():
@@ -588,15 +856,17 @@ def configure_default(home):
     snapshot = default_config_snapshot(home)
     documents, _ = snapshot
     config, managed, effective = documents
-    blocks = [document.get("webapp", {}) for document in documents]
+    # DEFAULT_CONFIG itself contains enabled:false/public_url:""; only authored
+    # user/managed keys express an existing choice, not those schema defaults.
+    blocks = [document.get("webapp", {}) for document in (config, managed)]
     if any("enabled" in block for block in blocks):
         return {"changed": False, **external_bind(effective.get("webapp", {}).get("host"))}
     address = effective.get("webapp", {})
     if (address.get("host", "127.0.0.1") != "127.0.0.1"
-            or type(address.get("port", 9120)) is not int or address.get("port", 9120) != 9120
+            or configured_port(address.get("port", 9120)) is None
             or any("public_url" in block for block in blocks)
             or os.environ.get("HERMES_WEBAPP_PUBLIC_URL")):
-        raise ControlError("Default WebApp requires 127.0.0.1:9120 without a public URL; existing settings preserved", 409)
+        raise ControlError("Default WebApp requires 127.0.0.1 with a valid port and no public URL; existing settings preserved", 409)
     assert_idle(home)
     # Best-effort stale-snapshot detection, not a cross-process transaction lock.
     if default_config_snapshot(home) != snapshot:
@@ -615,6 +885,12 @@ def configure_default(home):
 def execute(home, action, payload):
     if action == "version":
         return runtime_version()
+    if action == "listener-settings":
+        return listener_settings(home)
+    if action == "configure-ports":
+        return configure_ports(home, payload)
+    if action == "listener-status":
+        return listener_status(home)
     # 配置写回：public_url 是有意删除的，atomic_config_write 会把“省略键”当成误删而拒绝写入
     from hermes_cli.config import require_readable_config_before_write, atomic_config_replace
     from gateway.webapp_listener import webapp_settings
@@ -623,6 +899,9 @@ def execute(home, action, payload):
     if action == "dashboard-settings":
         from hermes_cli.dashboard_auth.prefix import resolve_public_url
 
+        if not isinstance(payload, dict) or set(payload) - {"port"}:
+            raise ValueError("dashboard-settings takes only an optional port")
+        port = valid_port(payload.get("port", 9119), "Dashboard port")
         url = resolve_public_url() or ""
         error = ""
         if gate_engaging_url(url):
@@ -637,7 +916,7 @@ def execute(home, action, payload):
                 metadata["runtime_version"] = {key: identity[key] for key in ("version", "releaseDate", "commit")}
             except (ImportError, OSError, KeyError, ControlError):
                 pass
-        return {"host": "127.0.0.1", "port": 9119, "public_url": url, "error": error,
+        return {"host": "127.0.0.1", "port": port, "public_url": url, "error": error,
                 "assets_ready": ready, **metadata}
     if action == "dashboard-prepare":
         if not dashboard_assets_ready():
@@ -753,6 +1032,7 @@ def main():
     parser.add_argument("--home", required=True)
     parser.add_argument("action", choices=["version", "check", "configure", "configure-default", "idle", "settings", "status", "launch",
                                             "dashboard-prepare", "dashboard-settings",
+                                            "listener-settings", "configure-ports", "listener-status",
                                             "external-settings", "external-configure"])
     args = parser.parse_args()
     home = Path(args.home).resolve()
@@ -760,7 +1040,13 @@ def main():
     try:
         from dotenv import load_dotenv
         load_dotenv(home / ".env", override=False)
-        payload = json.load(sys.stdin) if args.action in ("configure", "external-configure") else {}
+        if args.action in ("configure", "external-configure", "configure-ports"):
+            payload = json.load(sys.stdin)
+        elif args.action == "dashboard-settings" and not sys.stdin.isatty():
+            body = sys.stdin.read()
+            payload = json.loads(body) if body.strip() else {}
+        else:
+            payload = {}
         if not isinstance(payload, dict):
             raise ValueError("JSON body must be an object")
         with contextlib.redirect_stdout(sys.stderr):

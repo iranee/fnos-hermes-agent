@@ -156,8 +156,11 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
         try {
           load();
           if (job?.state === "running") {
-            Object.assign(job, { state: "interrupted", stage: "interrupted", finishedAt: Date.now(), recoveryRequired: true,
-              error: "上次操作未完成；服务启动保持阻断，请重试恢复、重建或明确确认", errorCode: "interrupted" });
+            // 普通备份不停服务也不改私有数据，被打断后没有需要核查的东西。
+            const hot = job.kind === "backup";
+            Object.assign(job, { state: "interrupted", stage: "interrupted", finishedAt: Date.now(), recoveryRequired: !hot,
+              error: hot ? "上次备份被中断，没有生成备份；服务不受影响，可以重新备份" :
+                "上次操作未完成；服务启动保持阻断，请重试恢复、重建或明确确认", errorCode: "interrupted" });
             save();
           }
         } finally { held.release(); }
@@ -171,8 +174,10 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     const localProbe = lock.probe(), probe = localProbe === "absent" ? legacyProbe : localProbe;
     const reservation = reserved && localProbe === "live" ? reserved.owner : null;
     const recoveryRequired = Boolean(persistenceFault || job?.recoveryRequired || ["unknown", "stale"].includes(probe) || (!active && probe === "live" && !reservation));
+    // 本实例正在跑的普通备份：占着备份锁，但服务照常运行。
+    const hotBackup = Boolean(active) && job?.kind === "backup" && job.state === "running";
     return { storage: storageStatus(), job: job ? copy(job) : null,
-      busy: Boolean(active) || ["live", "unknown"].includes(probe), recoveryRequired, reservation,
+      busy: Boolean(active) || ["live", "unknown"].includes(probe), recoveryRequired, reservation, hotBackup,
       stopping: stopped || stopping(), lockState: probe, persistenceError: persistenceFault || storageFault || null };
   }
   function status() { return { ...maintenanceStatus(), runtime: runtimeStatus() }; }
@@ -370,6 +375,8 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     }
     const lines = [`私有数据备份完成：${created.files} 个文件`];
     if (created.skipped) lines.push(`已跳过 ${created.skipped} 个链接或特殊文件`);
+    if (created.changed) lines.push(`${created.changed} 个文件备份时仍在写入，已按读取时的内容保存`);
+    if (created.vanished) lines.push(`${created.vanished} 个文件在备份过程中被删除，未纳入`);
     job.output = [...job.output.split("\n"), ...lines].slice(-200).join("\n");
     const sidecar = { schema: 1, owner: OWNER, format: FORMAT, name, size: checked.size,
       sha256: checked.sha256, ...identity, complete: true,
@@ -387,7 +394,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     }
     checkSignal(ctx);
     if (safety) { job.safetyBackup = name; save(); }
-    else job.backup = name;
+    else { job.backup = name; ctx.backupSize = checked.size; }
     return name;
   }
   async function retainBackups(ctx, keep) {
@@ -517,15 +524,20 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     job.message = "运行环境重建完成；没有导入或回滚用户数据";
   }
   async function finish(ctx, kind, params) {
+    if (kind === "backup") report("开始热备份");
     try {
       await perform(ctx, kind, params); checkSignal(ctx);
       Object.assign(job, { state: "succeeded", stage: "done", finishedAt: Date.now(), error: "", recoveryRequired: false });
       save();
     } catch (e) {
       const interrupted = stopped || stopping() || ctx.controller.signal.aborted;
+      // 普通备份没有暂停过服务，被打断不留暂停；其余任务被打断后要先核查。
+      const hot = kind === "backup";
       Object.assign(job, { failedStage: job.stage, state: interrupted ? "interrupted" : "failed", stage: interrupted ? "interrupted" : "failed",
-        finishedAt: Date.now(), message: "", error: redact(e.message || e.code || "操作失败"), errorCode: e.code || "operation-failed",
-        recoveryRequired: Boolean(interrupted || ctx.paused || ctx.previousGate || job.dataMayBePartial || e.recoveryRequired || ctx.retainLock) });
+        finishedAt: Date.now(), message: "",
+        error: hot && interrupted ? "备份被中断，没有生成备份；服务不受影响，可以重新备份" : redact(e.message || e.code || "操作失败"),
+        errorCode: e.code || "operation-failed",
+        recoveryRequired: Boolean((interrupted && !hot) || ctx.paused || ctx.previousGate || job.dataMayBePartial || e.recoveryRequired || ctx.retainLock) });
       try { save(); } catch (writeError) {
         persistenceFault = writeError.code || "state-write-failed";
         job.recoveryRequired = true; ctx.retainLock = true;
@@ -546,12 +558,19 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       }
       for (const file of ctx.retainLock ? [] : ctx.temporary) {
         try { if (optional(file)) fs.unlinkSync(file); }
-        catch { finalizationFailed("temporary-cleanup-failed"); }
+        catch {
+          // 普通备份留下的半成品 ZIP 不影响服务和数据，只记日志。
+          if (kind === "backup") report(`temporary backup file left behind: ${path.basename(file)}`);
+          else finalizationFailed("temporary-cleanup-failed");
+        }
       }
       if (!ctx.retainLock) {
         try { ctx.held.release(); } catch { finalizationFailed("lock-release-failed"); }
       }
       active = null;
+      if (kind === "backup") report(job.state === "succeeded"
+        ? `热备份结束，本次备份大小 ${(ctx.backupSize / 1_000_000).toFixed(2)} MB`
+        : `热备份结束，${job.state === "interrupted" ? "已中断" : "失败"}：${job.error}`);
     }
   }
   async function start(kind, params = {}) {
@@ -578,7 +597,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     let ctx;
     try {
       load();
-      if (job?.state === "running") { job.state = "interrupted"; job.recoveryRequired = true; save(); }
+      if (job?.state === "running") { job.state = "interrupted"; if (job.kind !== "backup") job.recoveryRequired = true; save(); }
       if (kind === "backup" && job?.recoveryRequired) throw fail("recovery-required");
       ctx = { held, controller: new AbortController(), previousGate: Boolean(job?.recoveryRequired), temporary: [], paused: false, retainLock: false };
       const previous = job;

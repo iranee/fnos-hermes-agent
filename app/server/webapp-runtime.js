@@ -84,9 +84,10 @@ export function createGatewayApiKeys({ keyFile, monitorToken, api, request = fet
     return { API_SERVER_HOST: "127.0.0.1", API_SERVER_KEY: monitorToken };
   }
   function endpoint() {
+    const address = typeof api === "function" ? api() : api;
     const host = boundHost();
-    if (!host) return api;
-    const url = new URL(api);
+    if (!host) return address;
+    const url = new URL(address);
     url.hostname = host;
     return url.href.replace(/\/$/, "");
   }
@@ -144,9 +145,15 @@ async function probeWebappStopped(origin) {
   }
 }
 
-export function createWebappRuntime({ control, startGateway, stopGateway, basePath, port = 9120,
+export function createWebappRuntime({ control, startGateway, stopGateway, basePath, port = 9120, getPort = () => port,
   waitGateway = async () => {}, onPid = () => {}, waitMs = STARTUP_TIMEOUT_MS, pollMs = 600, probe = probeWebapp,
   probeStopped = probeWebappStopped, now = () => Date.now() }) {
+  if (typeof getPort !== "function") throw new TypeError("Invalid WebApp port getter");
+  function currentPort() {
+    const value = getPort();
+    if (!Number.isInteger(value) || value < 1 || value > 65535) throw new WebappError("Invalid WebApp port");
+    return value;
+  }
   const readiness = createStartupDeadline({ waitMs, now });
   let queue = Promise.resolve();
   let settingsCache;
@@ -154,6 +161,7 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
   let settingsAt = 0;
   let statusAt = 0;
   let statusPending;
+  let statusPendingPort;
   let signInAt = 0;
   let generation = 0;
   let settingsRequest = 0;
@@ -192,8 +200,11 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     return live;
   }
   async function status(fresh = false) {
-    if (!fresh && statusAt && Date.now() - statusAt < 2000) return statusCache;
-    if (!fresh && statusPending) return statusPending;
+    let selectedPort = null;
+    let portError;
+    try { selectedPort = currentPort(); } catch (error) { portError = error; }
+    if (!portError && !fresh && statusCache?.port === selectedPort && statusAt && Date.now() - statusAt < 2000) return statusCache;
+    if (!portError && !fresh && statusPending && statusPendingPort === selectedPort) return statusPending;
     const request = ++statusRequest;
     const epoch = generation;
     statusAt = 0;
@@ -202,10 +213,12 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
       let result;
       let signIn = false;
       try {
+        if (portError) throw portError;
         config = await settings(fresh);
         const live = validateLive(await control("status"));
+        if (request === statusRequest && epoch === generation) selectedPort = currentPort();
         const serving = live.state === "serving";
-        const origin = serving ? loopbackOrigin(live.url, port) : null;
+        const origin = serving ? loopbackOrigin(live.url, selectedPort) : null;
         // A listener is running before HTTP is usable (503 gateway_not_ready).
         const probed = serving && live.control_ready !== false && !!origin && await probe(origin, config.external === true);
         const ready = probed === true || probed === "sign-in";
@@ -221,11 +234,11 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
           || (serving && !origin ? "Gateway reported an untrusted or outdated WebApp listener address" : "")
           || (expired ? "WebApp did not become healthy within the startup deadline; inspect the gateway log" : "");
         result = { ...config, running: serving, healthy: ready && config.enabled && !error, pid: live.pid || null,
-          control_ready: live.control_ready ?? null, gateway_running: !!live.pid, port, error,
+          control_ready: live.control_ready ?? null, gateway_running: !!live.pid, port: selectedPort, error,
           state: expired || (serving && !origin) ? "unavailable" : pending ? "starting" : live.state };
       } catch (error) {
         result = { ...config, running: false, healthy: false, pid: null, gateway_running: null,
-          port, state: "unknown", error: error.message };
+          port: selectedPort, state: "unknown", error: error.message };
       }
       // Older requests may finish after a fresh read or a mutation. They must not
       // republish their settings, status or PID into the new generation.
@@ -244,6 +257,7 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
       return result;
     })();
     statusPending = pending;
+    statusPendingPort = selectedPort;
     try { return await pending; } finally { if (statusPending === pending) statusPending = undefined; }
   }
   async function waitFor() {
@@ -293,12 +307,13 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     if (result === false || result?.ok === false) throw new WebappError(result?.error || "Gateway failed to start");
   }
   async function stop() {
+    const selectedPort = currentPort();
     const original = validateLive(await control("status"));
     if ((!original.pid && original.state !== "off") || (original.pid && original.control_ready === false)
         || original.state === "starting") {
       throw new WebappError("Cannot determine whether Gateway is ready; no WebApp settings were changed");
     }
-    const origins = new Set([`http://127.0.0.1:${port}`]);
+    const origins = new Set([`http://127.0.0.1:${selectedPort}`]);
     if (original.url) {
       const origin = loopbackOrigin(original.url);
       if (!origin) throw new WebappError("Cannot verify the old WebApp listener address; no settings were changed");
@@ -354,34 +369,37 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
       // reconfigured (e.g. the old public_url), but only after confirmed idle.
     }
     if (live.pid) await assertIdle();
-    const result = await control("configure", { enabled: true, port });
+    const result = await control("configure", { enabled: true, port: currentPort() });
     if (typeof result?.changed !== "boolean") throw new WebappError("Gateway did not confirm the WebApp configuration write");
     if (result.changed || !live.pid || live.state !== "serving") await restartRunning(live);
     return { ok: true, webapp: await waitFor() };
   }
   const launchHash = /^#ticket=[A-Za-z0-9_-]{43}(&query=[^&#]*)?$/;
-  function launchLink(result) {
+  function launchLink(result, selectedPort) {
     // 上游会保留启动时 public_url 带来的 auth_required，只有重启才能清除。
     if (result.sign_in === true) throw Object.assign(new WebappError("WebApp still demands a separate sign-in; restart Gateway to reset its public address", 409), { signIn: true });
     let url;
     try { url = new URL(result.url); } catch { throw new WebappError("Gateway returned an invalid WebApp URL"); }
-    if (url.origin !== `http://127.0.0.1:${port}` || url.pathname !== "/webapp/launch" || url.search || !launchHash.test(url.hash)) {
+    if (url.origin !== `http://127.0.0.1:${selectedPort}` || url.pathname !== "/webapp/launch" || url.search || !launchHash.test(url.hash)) {
       throw new WebappError("Gateway returned an unexpected WebApp launch link");
     }
     return { ok: true, path: `${basePath}/webapp/webapp/launch`, hash: url.hash };
   }
   const signInLink = () => ({ ok: true, path: `${basePath}/webapp/`, hash: "", signIn: true });
   async function launchTarget() {
+    const selectedPort = currentPort();
     const result = await control("launch");
     // 外部访问开启时由官方登录页把关：不签发免登录票据，直接进 WebApp，未登录会被带到登录页。
     if (result?.sign_in === true && (await settings(true)).external === true) {
-      return { gated: true, link: signInLink() };
+      return { port: selectedPort, gated: true, link: signInLink() };
     }
-    return { gated: false, link: launchLink(result) };
+    return { port: selectedPort, gated: false, link: launchLink(result, selectedPort) };
   }
   // 只读已发布的状态，不为此再起 Python。15 秒覆盖面板每 10 秒一次的状态轮询，与设置缓存同寿命。
   function signInEntry() {
-    return signInAt && Date.now() - signInAt <= 15000 ? signInLink() : null;
+    try {
+      return signInAt && statusCache?.port === currentPort() && Date.now() - signInAt <= 15000 ? signInLink() : null;
+    } catch { return null; }
   }
   // WebApp 监听地址和登录账号在网关启动时读取，改完要重启网关才生效。
   async function setExternal(payload) {
@@ -418,14 +436,14 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     // 只调一次 Python：票据一次性且 60 秒有效，每个标签页进入前自己签发。
     launch: () => serial(async () => {
       const target = await launchTarget();
-      if (!await probe(`http://127.0.0.1:${port}`, target.gated)) throw new WebappError("WebApp is still starting; retry shortly");
+      if (!await probe(`http://127.0.0.1:${target.port}`, target.gated)) throw new WebappError("WebApp is still starting; retry shortly");
       return target.link;
     }),
     restart: () => serial(async () => {
       await control("check");
       const live = await settledGateway();
       if (live.pid) await assertIdle();
-      await control("configure", { enabled: true, port });
+      await control("configure", { enabled: true, port: currentPort() });
       await restartRunning(live);
       await waitFor();
       return { ok: true };
@@ -438,10 +456,11 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
         if (!error.signIn) throw error;
         const live = await settledGateway();
         if (live.pid) await assertIdle();
-        await control("configure", { enabled: true, port });
+        await control("configure", { enabled: true, port: currentPort() });
         await restartRunning(live);
         await waitFor();
-        return launchLink(await control("launch"));
+        const selectedPort = currentPort();
+        return launchLink(await control("launch"), selectedPort);
       }
     }),
   };

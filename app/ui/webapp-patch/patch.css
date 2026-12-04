@@ -1,5 +1,7 @@
 /* fnOS 面板注入内置 Hermes WebApp 的界面补丁（由 webapp-proxy 注入，不改动 hermes-src）。
-   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：11。 */
+   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：31。
+   上游 main（2026-12）有两套外观：新外观在 <html> 上写 data-shell="portal"，经典外观没有。
+   文件前面的规则服务经典外观，新外观的规则集中在文件末尾。 */
 
 /* v0.23.1 backend UpdateStatusCard：后端更新在 WebApp 中停用。隐藏原状态行与
    「立即检查 / 更新 / 查看新内容」操作区，只显示补丁写入的当前后端版本。 */
@@ -10,6 +12,25 @@ html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] {
 }
 html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] > :not([data-fnos-update-view]) { display: none !important; }
 [data-fnos-update-view] p { margin-bottom: 0; }
+/* 命令中心「系统」页的「更新 Hermes」被拒后显示的说明（patch.js 的 showUpdateDisabledNotice），两套外观通用。 */
+[data-fnos-update-notice] {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+  transform: translateX(-50%);
+  z-index: 2147482000;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(calc(100vw - 32px), 420px);
+  padding: 12px 16px;
+  border: 1px solid var(--ui-stroke-secondary, #6b7280);
+  border-radius: 12px;
+  background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329));
+  color: var(--ui-text-primary, inherit);
+  font-size: 14px;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
 
 /* 原 compact label 只在手机显示，桌面仍保持上游 square。 */
 [data-fnos-model-name] { display: none; }
@@ -674,6 +695,22 @@ html[data-hermes-desktop-host="browser"] [data-fnos-uninstall-nav] {
   display: none !important;
 }
 
+/* ---- 修补 12：智能体「屏幕」页的「安装到主机」（上游 main 2026-12 plugins/hermes-bots/screen-install.tsx）----
+   这个按钮让网关在主机上用 sudo 跑系统包管理器装 TigerVNC + Xfce，会改动飞牛系统自带的软件包。
+   卡片没有稳定标记，按结构定位：安装命令 <code> 后紧跟的按钮（主机没有包管理器时两者都不渲染，不受影响）。
+   只留标题，命令、按钮、日志和「在主机上运行」提示都收起，换成一句说明。两套外观通用。 */
+html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
+  > .max-w-lg:has(> code.select-text.break-all + button) > :not(:first-child) {
+  display: none !important;
+}
+html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
+  > .max-w-lg:has(> code.select-text.break-all + button)::after {
+  content: "这项安装会改动飞牛系统的软件包，本应用不提供。";
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--ui-text-secondary, inherit);
+}
+
 /* ---- 修补 1：触屏布局下用户消息的「编辑 / 展开 / 恢复到此检查点」按钮 ----
    上游 v0.23.0 user-message.tsx：触屏（browser 宿主 + hover:none / pointer:coarse）时
    TouchUserBubble 在气泡下方常驻一行 expand/edit 按钮，UserBubbleActions 的恢复按钮常驻显示。
@@ -693,7 +730,8 @@ html[data-hermes-desktop-host="browser"] [data-fnos-uninstall-nav] {
 
   /* Stop-only 也需容纳 44px 热区。:where 使下方 reveal 的右内边距仍可覆盖。 */
   html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"]
-    div.relative:where(:has(> div.absolute .tabler-icon-player-stop-filled)) > [data-selectable-text="true"] {
+    div.relative:where(:has(> div.absolute :is(.tabler-icon-player-stop-filled, [data-pixel-icon="stop-solid"])))
+    > [data-selectable-text="true"] {
     min-height: 3.5rem;
     padding-right: 4rem;
   }
@@ -721,7 +759,7 @@ html[data-hermes-desktop-host="browser"] [data-fnos-uninstall-nav] {
   }
   /* 恢复或停止角落簇与按钮行并排：簇在最右（44px + 4px 内边距），按钮行紧贴其左 */
   html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"][data-fnos-reveal]
-    div.relative:has(> div.absolute .codicon-discard, > div.absolute .tabler-icon-player-stop-filled)
+    div.relative:has(> div.absolute :is(.codicon-discard, .tabler-icon-player-stop-filled, [data-pixel-icon="stop-solid"]))
     > div:has(> [data-slot="aui_user-touch-edit"], > [data-slot="aui_user-touch-expand"]) {
     right: 3.5rem;
   }
@@ -879,5 +917,410 @@ html[data-hermes-desktop-host="browser"] [data-fnos-uninstall-nav] {
     max-width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+}
+
+/* ---- 修补 11：上游 main a789234 scroll-to-bottom-button.tsx「需要审批」跳转 ----
+   按钮用 scrollIntoView({ block: 'nearest' }) 把审批卡片贴到对话区底边，而输入框浮在对话区底部之上，
+   卡片的「拒绝 / 运行」正好被输入框盖住点不到。给审批卡片留出输入框高度的滚动留白，两套外观通用。 */
+html[data-hermes-desktop-host="browser"] [data-approval-stack] {
+  scroll-margin-bottom: calc(var(--composer-measured-height, 0px) + 1rem);
+}
+
+/* ==== 新外观（portal shell，上游 main a789234）==== */
+
+/* 窄屏对话框铺满整屏。上游源码 portal-floating.css 写了 inset: 0; translate: none; transform: none，
+   但构建成品里 translate: none 被压缩掉了，Tailwind 的 -translate-x-1/2 -translate-y-1/2 仍然生效，
+   整个对话框被推到左上角屏幕外（插件详情、文件夹选择、编辑模型等所有对话框）。这里补回这一行。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:not([data-variant="media-lightbox"]) {
+    translate: none;
+  }
+  /* 模型的二级菜单（思考 / 推理强度）：父菜单几乎占满屏宽，Radix 把它放在右侧会整块出屏，改为贴右侧屏内、垂直居中。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-radix-popper-content-wrapper]:has(> [data-fnos-portal-model-submenu]) {
+    left: auto !important;
+    right: 12px !important;
+    top: 50% !important;
+    min-width: 0 !important;
+    transform: translateY(-50%) !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-portal-model-submenu] {
+    max-width: calc(100vw - 24px) !important;
+    max-height: calc(100dvh - 24px) !important;
+  }
+  /* 其余二级菜单（项目 / 对话操作里的「外观」「移动到项目」等）：父菜单已占掉大半屏宽，Radix 两侧都放不下时仍贴在父菜单外侧，
+     半截落在屏幕外。Radix 在外层写了该侧的可用宽度，按「菜单宽度 - 可用宽度」把它水平推回屏内，纵向位置不动；放得下时位移为 0。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-radix-popper-content-wrapper]:has(> [data-slot="dropdown-menu-sub-content"][data-side="right"]:not([data-fnos-portal-model-submenu])) {
+    translate: min(0px, calc(var(--radix-popper-available-width, 100vw) - 100%)) 0px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-radix-popper-content-wrapper]:has(> [data-slot="dropdown-menu-sub-content"][data-side="left"]:not([data-fnos-portal-model-submenu])) {
+    translate: max(0px, calc(100% - var(--radix-popper-available-width, 100vw))) 0px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-sub-content"]:not([data-fnos-portal-model-submenu]) {
+    max-width: calc(100vw - 16px) !important;
+  }
+
+  /* 全屏对话框右上角的关闭按钮：插件详情顶部是整幅头图，深色叉号压在图上看不清，垫一块半透明底。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:not([data-variant="media-lightbox"]) > [data-slot="dialog-close-button"] {
+    border-radius: 999px !important;
+    background: color-mix(in srgb, var(--ui-chat-bubble-background, #fff) 78%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  /* 插件 / 技能详情的上一页、下一页：上游把它们绝对定位在对话框左右两侧的垂直中点，全屏后正好压在正文上。
+     挪到右上角、关闭按钮左边排成一行（关闭按钮在 right 10px / top 10px，44px 见方）。按图标识别，不按文字。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > button[data-slot="button"]:has(> svg:is([data-pixel-icon="chevron-left"], [data-pixel-icon="chevron-right"])) {
+    top: calc(10px + var(--portal-safe-top, 0px)) !important;
+    bottom: auto !important;
+    left: auto !important;
+    z-index: 20;
+    translate: none !important;
+    transform: none !important;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ui-chat-bubble-background, #fff) 78%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > button[data-slot="button"]:has(> svg[data-pixel-icon="chevron-left"]) {
+    right: 110px !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > button[data-slot="button"]:has(> svg[data-pixel-icon="chevron-right"]) {
+    right: 60px !important;
+  }
+  /* 没有头图的详情（技能）：标题行直接顶到最上面，右侧的「安装」和这排按钮叠在一起。
+     内容让出顶部一行给按钮；有头图时第一个子元素是 img，不命中，按钮照旧压在图上。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > div[class~="p-0"]:first-child > div:first-child > header:first-child {
+    margin-top: 58px !important;
+  }
+
+  /* 文件夹选择框（更改工作目录 / 添加文件夹）：上游按桌面排，目录行 28px 高、12px 字，路径段只有 20px 高。
+     窄屏上目录行放到 44px、15px 字，路径段留 36px 点按区；列表撑满剩余高度，底部按钮贴底。
+     按结构识别：带 folder-plus 图标按钮（新建文件夹）的对话框。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"]) > div:first-child {
+    flex: 1 1 auto;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"])
+    button:has(> svg[data-pixel-icon="folder"]:first-child) {
+    min-height: 44px;
+    gap: 10px;
+    padding-inline: 10px;
+    font-size: 15px;
+    line-height: 20px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"])
+    button:has(> svg[data-pixel-icon="folder"]:first-child) > svg {
+    width: 18px;
+    height: 18px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"])
+    > div > div > div:first-child > button:not([data-slot]) {
+    min-height: 36px;
+    padding: 0 8px;
+    font-size: 14px;
+  }
+
+  /* 智能体页、例行任务页：上游把「显示侧边栏」按钮悬浮在左上角（overlay-nav-toggle，44px 见方），
+     正好盖在页面大标题的第一个字上，按钮几乎看不见。标题让出按钮的宽度，按钮下移到和标题同一条中线。
+     连接、资源库、插件页的按钮在标签行里（page-nav-toggle），不命中。
+     设置各页标题上方另有一行「设置 /」返回链接，按钮落在那一行，标题不用让位。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-header:not(.portal-page-breadcrumb ~ .portal-page-header) > .portal-page-header-title > h1 {
+    padding-inline-start: 44px;
+  }
+  /* 智能体详情页顶部是「智能体 /」返回链接，同样被这个按钮盖住、点不到，整条右移到按钮之后。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-breadcrumb {
+    margin-inline-start: 32px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div:has(> [data-slot="overlay-nav-toggle"]) {
+    top: calc(var(--portal-space-tight, 8px) + 8px);
+  }
+  /* 设置菜单里「系统」展开的状态面板固定宽 21.5rem，贴着左侧图标栏弹出，手机上右边超出屏幕。
+     弹出层算可用宽度时没扣掉上游另加的左外边距（--portal-rail-popover-offset），这里一并扣掉，
+     做法和上游给通知弹层用的一致。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="portal-system-status-popover"] {
+    max-width: calc(var(--radix-popover-content-available-width, 100vw) - var(--portal-rail-popover-offset, 1.5rem) - 0.5rem);
+  }
+  /* 设置页的内容是几层网格，子项默认不能比自己的内容窄：键盘快捷键列表里只要有一条长标签，
+     整页就被撑宽，出现横向滚动、右边的按键被切掉。允许子项收窄，长标签按上游已有的省略号截断。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :is(.global-settings-overview, .global-settings-section, .global-settings-disclosure-body) > * {
+    min-width: 0;
+  }
+  /* 「编辑模型…」对话框：新外观小屏下上游把对话框铺满整个窗口，前面给经典外观定的 360px 宽度
+     会把它卡成贴在左边的一条。这里放回满宽，内容区撑满窗口高度：模型列表占掉剩余空间并自己滚动，
+     「添加提供方…」留在底部。标题行留出右上角关闭按钮的位置，搜索行从按钮下方开始，不再被压住。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] {
+    width: 100% !important;
+    max-width: none !important;
+    outline: none !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] > div:first-child {
+    flex: 1 1 auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-header"] {
+    box-sizing: border-box;
+    min-height: 56px;
+    justify-content: center;
+    padding: 6px 60px 6px 16px !important;
+    text-align: start;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-close-button"] {
+    top: calc(6px + var(--portal-safe-top, 0px)) !important;
+    width: 44px !important;
+    height: 44px !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div + div {
+    max-height: none !important;
+  }
+  /* 搜索框自己的焦点框画在带边框的搜索行里面，成了框中框。改成聚焦时整行描边。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] input[data-fnos-dialog-search] {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div:focus-within {
+    border-color: var(--portal-focus-ring-color, var(--ring, currentColor));
+  }
+}
+
+/* 模型行行尾的箭头：上游对菜单行里的 svg 设了 pointer-events: none，触屏上点它等于选中模型并关闭菜单，
+   进不了二级菜单。放开点按并留出 44px 热区，由 patch.js 用方向键路径打开二级菜单。 */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :is([data-fnos-portal-model-menu], [data-fnos-portal-model-submenu])
+    [data-slot="dropdown-menu-sub-trigger"][role="menuitem"] > svg[data-pixel-icon="chevron-right"]:last-child {
+    box-sizing: content-box;
+    flex: none;
+    padding: 14px;
+    margin: -14px -10px -14px -4px;
+    pointer-events: auto;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  /* 代码块右上角的「复制代码」按钮只在鼠标悬停时显示（opacity-0 + group-hover），触屏上看不见也点不中。
+     触屏下常显，并把 20px 的按钮热区扩到 44px。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="code-card"] > button[data-slot="tooltip-trigger"] {
+    opacity: 0.8;
+    background: var(--ui-bg-editor, transparent);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="code-card"] > button[data-slot="tooltip-trigger"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+  /* 工具输出块（tool/fallback.tsx）展开后右上角的「复制输出」按钮静止时透明度只有 5%，靠鼠标悬停才显出来，
+     触屏上看不见。触屏下常显并把热区扩到 44px；终端命令行右端的退出码往左让开，不被按钮压住。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row] > div > button[data-slot="tooltip-trigger"] {
+    opacity: 0.8;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row] > div > button[data-slot="tooltip-trigger"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row] > div > button[data-slot="tooltip-trigger"] + .font-mono {
+    padding-right: 36px;
+  }
+  /* 工具行行尾的「关闭」按钮收起时透明度为 0，上游的触屏规则却仍给它 44px 的点按区，
+     手指点到行尾空白处会把这一行关掉。触屏下收起时不显示也不接收点按，展开后照上游显示。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row]:not([data-tool-open]) > div > div > [data-slot="disclosure-row-toggle"] + span > button[data-slot="button"] {
+    visibility: hidden;
+  }
+
+  /* ---- 上游触屏规则没覆盖到的小点按区。上游把侧栏行、菜单项、页面按钮放到了 44px（--portal-touch-target），
+     下面这些还停在桌面尺寸。能不动外观的只扩热区（透明伪元素或内边距配等量负外边距），行类直接加高。 ---- */
+
+  /* 图标栏底部的「通知」「设置」两行 32px 高，中间隔着「登录」。上下各扩 6px。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-rail-foot .portal-nav-row::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+  /* 侧栏底部用量统计卡片的三个文字按钮只有一行字高（20px）。「详情」往上扩，两个回答往下扩，互不重叠。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar :is(.portal-usage-offer-link, .portal-usage-offer-action) {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar :is(.portal-usage-offer-link, .portal-usage-offer-action)::after {
+    content: "";
+    position: absolute;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar .portal-usage-offer-link::after {
+    inset: -18px -8px -6px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar .portal-usage-offer-action::after {
+    inset: -6px -6px -18px;
+  }
+  /* 设置菜单（图标栏「设置」弹出）每行 32px。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-settings-menu-item {
+    height: var(--portal-touch-target, 44px);
+  }
+  /* 设置菜单 →「系统」面板里的各行 32px。面板自己有最大高度和滚动。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="portal-system-status-popover"] [data-slot="sidebar-status"] > div > button {
+    min-height: var(--portal-touch-target, 44px);
+  }
+  /* 搜索框（components/ui/search-field.tsx）：输入框本身只有 20px / 28px 高，外框的内边距和放大镜图标点了不聚焦。
+     输入框加高到 44px，用负外边距抵掉多出来的高度，外框大小不变；带框的那种再向左盖住图标和内边距。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"] > input {
+    min-height: 44px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="underline"] > input {
+    margin-block: -8px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="box"] > input {
+    margin-block: -12px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="box"] > svg:first-child + input {
+    margin-left: -38px;
+    padding-left: 38px;
+  }
+  /* 输入内容后出现的「清除搜索」按钮 44px 高，会把搜索框从 36px 撑到 46px、下面的内容跟着跳。
+     按钮大小不变，用负外边距不让它撑高外框。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="box"] > button {
+    margin-block: -6px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="underline"] > button {
+    margin-block: -8px;
+  }
+  /* 连接页搜索框（connectors/redesign/connections.css 的 .conn-search，不是通用搜索组件）：输入框只有
+     34px 高，点左边放大镜也不聚焦。输入框加到 44px、向左盖住图标；外框尺寸不变。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .conn-search > input {
+    height: 44px;
+    margin-block: -5px;
+    margin-left: -38px;
+    padding-left: 38px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .conn-search-clear {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .conn-search-clear::after {
+    content: "";
+    position: absolute;
+    inset: 0 -12px;
+  }
+  /* 菜单顶部的搜索行（模型菜单等）：输入框只有 16px 高。行的上下内边距并进输入框，整行 44px 都能点中。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-search"] {
+    padding-block: 0;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-search"] > input {
+    height: 44px;
+  }
+  /* 模型行里的收藏星标 16px 见方，点偏就成了选中模型。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-sub-trigger"] button[data-slot="tooltip-trigger"] {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-sub-trigger"] button[data-slot="tooltip-trigger"]::after {
+    content: "";
+    position: absolute;
+    inset: -14px -8px;
+  }
+  /* 「编辑模型…」对话框里可折叠的提供方标题行：按钮 32px，所在行 40px（上面经典规则定的）。
+     按钮本身不加高，免得把列表撑长；热区铺满整行。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.group\/label {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.group\/label::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+  }
+  /* 日志面板右上角的「复制」（components/chat/log-tail.tsx）只有 20px 宽。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .group\/logs > .absolute > button[data-slot="tooltip-trigger"] {
+    min-width: 44px;
+    justify-content: center;
+  }
+  /* 颜色选择（components/ui/color-swatches.tsx，对话 / 项目的「外观」）：圆点 20px、两行只隔 6px。
+     行距拉开，圆点大小不变、热区扩到 36x44；下面的「无颜色」加高。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6:has(> button.size-5.rounded-full) {
+    row-gap: 24px;
+    padding-block: 12px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6 > button.size-5.rounded-full {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6 > button.size-5.rounded-full::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6:has(> button.size-5.rounded-full) + button {
+    min-height: 44px;
+    margin-top: 0;
+  }
+  /* 「新建项目」对话框里的示例标签 23px 高。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.rounded-full.border.px-2.py-0\.5 {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.rounded-full.border.px-2.py-0\.5::after {
+    content: "";
+    position: absolute;
+    inset: -7px -2px;
+  }
+  /* 资源库列表的标题链接只有一行字高。它自己带 overflow: hidden，伪元素会被裁掉，改用内边距。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .library-row-open {
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+  /* 页面顶部的返回链接（「设置 /」「智能体 /」）只有两个字宽。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-page-breadcrumb-link {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-page-breadcrumb-link::after {
+    content: "";
+    position: absolute;
+    inset: 0 -8px;
+  }
+  /* 页面工具条里只有图标的按钮（从 Git 安装、筛选条件）36px 宽。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="page-sticky-bar"] button:is([data-slot="button"], [data-slot="popover-trigger"]) {
+    min-width: 44px;
+  }
+  /* 面板标签条（components/ui/pane-tab.tsx，文件预览的文件名标签）：上游把标签设成 44px，
+     条本身却固定 28px、纵向裁切，只剩上面 28px 能点，选中标签的下划线也被裁掉。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .group\/pane-header.h-7 {
+    height: var(--portal-touch-target, 44px);
+  }
+  /* 文件预览右上角的「编辑」是 10px 的小字，所在工具行 28px 且外层裁切。工具行加到 44px，热区铺满行高。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.h-7.justify-end:has(> div > button[data-slot="tooltip-trigger"].font-bold.underline-offset-4) {
+    height: var(--portal-touch-target, 44px);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] button[data-slot="tooltip-trigger"].font-bold.underline-offset-4.text-\[0\.625rem\] {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] button[data-slot="tooltip-trigger"].font-bold.underline-offset-4.text-\[0\.625rem\]::after {
+    content: "";
+    position: absolute;
+    inset: -14px -8px -15px;
+  }
+  /* 侧边面板（新建例行任务等）右上角的关闭按钮 24x29。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="sheet-content"] > button.absolute.top-3.right-3::after {
+    content: "";
+    position: absolute;
+    inset: -8px -10px;
+  }
+  /* 面板标题栏里的「隐藏」按钮 20px 见方。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="zone-minimize"] {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="zone-minimize"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
+}
+
+/* 两套外观通用的触屏修补：
+   1. 设置里的自由输入下拉（settings/combobox-input.tsx：对话字体、终端字体、语音与模型名等）。
+   右侧的展开箭头只有 16px 宽，手指很难点中。触屏下把热区向左扩到 44px，图标位置不变；
+   点箭头不弹键盘的部分在 patch.js。 */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host="browser"] input[role="combobox"][aria-autocomplete="list"] + button {
+    right: 0;
+    width: 44px;
+    justify-content: flex-end;
+    padding-right: 6px;
+    touch-action: manipulation;
+  }
+  /* 2. 所有带列表的选择弹层（components/ui/command.tsx 的 CommandList：切换语言、对话字体、连接分类筛选、
+     设置里的可搜索下拉、命令面板等）。上游为了防止「列表在停着的鼠标下面打开时误选」，在收到 mousemove / wheel
+     之前给列表加 pointer-events: none（keyboard-first.ts 的 usePointerQuiet）。触屏没有停着的鼠标，
+     结果是每次打开后第一下点选项没反应，列表也滑不动。触屏下让列表一直可点可滑。 */
+  html[data-hermes-desktop-host="browser"] [data-slot="command-list"] {
+    pointer-events: auto;
   }
 }

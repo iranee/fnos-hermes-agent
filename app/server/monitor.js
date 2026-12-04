@@ -6,6 +6,8 @@ import { randomBytes } from "crypto";
 import { networkInterfaces } from "os";
 import { spawn as spawnAsync } from "child_process";
 import { createGatewayOwnership } from "./process-ownership.js";
+import { createServicePorts } from "./service-ports.js";
+import { createGatewayPortStartup } from "./gateway-port-startup.js";
 import { createKernelRuntime, KERNEL_MISSING } from "./kernel-runtime.js";
 import { createKernelVersion } from "./kernel-version.js";
 import { createGitHubCredentials } from "./github-credentials.js";
@@ -190,10 +192,8 @@ function formatUptime(ms) {
   return parts.join(" ");
 }
 
-// 只选择 Gateway 端口。端口占用不作为进程归属或清理依据。
-const GATEWAY_PORT = Number(process.env.GATEWAY_PORT || (isPortListening(8642) ? 28642 : 8642));
-if (!Number.isInteger(GATEWAY_PORT) || GATEWAY_PORT < 1 || GATEWAY_PORT > 65535) throw new Error("Invalid GATEWAY_PORT");
-const GATEWAY_API = `http://localhost:${GATEWAY_PORT}/v1`;
+const servicePorts = createServicePorts({ varDir: VAR_DIR, log });
+const gatewayApiUrl = () => `http://127.0.0.1:${servicePorts.get("gateway")}/v1`;
 
 const SOCKET_PATH    = (process.env.MONITOR_SOCKET_PATH || "").trim();
 if (!SOCKET_PATH) {
@@ -214,16 +214,19 @@ const kernelRequests = new Set();
 let kernelUpdateJob;
 let backupRestore;
 let kernelGateError = "";
-function backupBlocked() {
-  if (!backupRestore) return false;
+// "held"：恢复、重建或待核查的暂停，服务和内核操作都停。
+// "hot"：普通备份在跑，服务照常，只挡会改动内核的操作。
+function backupGate() {
+  if (!backupRestore) return "";
   const state = backupRestore.maintenanceStatus();
   // 内核任务借用备份锁期间由内核任务自己把门，不算备份占用；锁状态存疑时仍按备份暂停处理。
-  if (state.reservation === "update" && state.recoveryRequired !== true) return false;
-  return state.busy || state.recoveryRequired === true;
+  if (state.reservation === "update" && state.recoveryRequired !== true) return "";
+  if (state.hotBackup && state.recoveryRequired !== true) return "hot";
+  return state.busy || state.recoveryRequired === true ? "held" : "";
 }
 function kernelBusy() {
   try {
-    const backup = backupBlocked();
+    const backup = backupGate() === "held";
     const busy = backup || !!kernelUpdateJob?.busy();
     kernelGateError = backup ? "备份恢复任务尚未结束，请在备份页面查看进度或处理暂停" : "";
     return busy;
@@ -352,7 +355,7 @@ const MONITOR_TOKEN = (() => {
 })();
 
 // ─── 主模型配置模块接入：注入路径 / 日志 / 本机令牌等共用设施 ───────────
-const gatewayApi = createGatewayApiKeys({ keyFile: `${VAR_DIR}/api-external.key`, monitorToken: MONITOR_TOKEN, api: GATEWAY_API });
+const gatewayApi = createGatewayApiKeys({ keyFile: `${VAR_DIR}/api-external.key`, monitorToken: MONITOR_TOKEN, api: gatewayApiUrl });
 initPrimaryConfig({ varDir: VAR_DIR, dataDir: DATA_DIR, log, monitorToken: MONITOR_TOKEN,
   runtime: kernelRuntime, networkProxy });
 
@@ -375,27 +378,6 @@ function log(...args) {
   try { writeFileSync(LOG_FILE, msg + "\n", { flag: "a" }); } catch {}
 }
 
-// 直接读 /proc/net/tcp[6] 判断本机是否有进程在指定端口 LISTEN。
-// 适用于非 HTTP 的内部端口（如 8642 网关通信端口），不受 HTTP 探活失败或
-// localhost 解析为 IPv6 影响，比 portAlive 的 HTTP OPTIONS 探测更可靠。
-function isPortListening(port) {
-  const suffix = ":" + Number(port).toString(16).toUpperCase().padStart(4, "0");
-  for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-    try {
-      const lines = readFileSync(f, "utf8").split("\n");
-      for (let i = 1; i < lines.length; i++) {
-        const parts = lines[i].trim().split(/\s+/);
-        if (parts.length < 4) continue;
-        // parts[1]=本地地址(HEX_IP:HEX_PORT)  parts[3]=状态(0A=LISTEN)
-        if (parts[3] === "0A" && parts[1] && parts[1].toUpperCase().endsWith(suffix)) {
-          return true;
-        }
-      }
-    } catch {}
-  }
-  return false;
-}
-
 function getProcessRssKB(pid) {
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
@@ -416,7 +398,7 @@ async function getStatus() {
     gateway: { running, healthy: running && !!webapp.gateway_running,
       desired_running: gatewayDesired,
       state: running ? "running" : (owned.state !== "gone" ? "unknown" : (gatewayDesired ? "starting" : "stopped")),
-      pid, port: GATEWAY_PORT, crash_loop: gatewayCrashLoop, ownership: owned.state,
+      pid, port: servicePorts.get("gateway"), crash_loop: gatewayCrashLoop, ownership: owned.state,
       error: owned.reason || "",
       version: HERMES_VERSION, hermes: HERMES_VERSION, app_version: readLocalAppVersion() },
     webapp,
@@ -666,16 +648,14 @@ async function stopOwnedGateway(timeoutMs = 28000) {
   } catch (error) { expectedGatewayExit = null; throw error; }
 }
 let externalHostMissing = "";
-async function spawnHermes() {
+async function spawnHermesProcess(prepared) {
   if (shuttingDown) throw new WebappError("Monitor is shutting down");
-  if (gatewayStarting) return gatewayStarting;
   if (gatewayCrashLoop) throw new WebappError("Gateway crash loop; inspect logs and retry manually", 409);
-  gatewayStarting = (async () => {
+  return (async () => {
     const previous = inspectGateway();
     if (previous.state === "owned") return { ok: true, pid: previous.identity.pid };
     if (previous.state !== "gone") throw new WebappError(previous.reason || "Gateway PID was replaced", 409);
     if (process.platform !== "linux") throw new WebappError("Gateway ownership requires Linux /proc");
-    const prepared = await instanceControl("configure-default");
     if (shuttingDown) throw new WebappError("Monitor is shutting down");
     const configured = inspectGateway();
     if (configured.state !== "gone") throw new WebappError(configured.reason || "Gateway appeared during default WebApp setup", 409);
@@ -699,7 +679,7 @@ async function spawnHermes() {
       child = spawnAsync(command.executable, command.args, {
         cwd: command.cwd, env: { ...telegramProxy.env,
           ...(launch ? { FNOS_LAUNCH_TOKEN: launch.token, FNOS_LAUNCH_ROLE: "Gateway" } : {}),
-          API_SERVER_PORT: String(GATEWAY_PORT), ...apiEnv },
+          API_SERVER_PORT: String(servicePorts.get("gateway")), ...apiEnv },
         stdio: ["ignore", fd, fd], detached: true,
       });
       gatewayTelegramProxy = telegramProxy;
@@ -774,6 +754,13 @@ async function spawnHermes() {
     }
     throw new WebappError("Gateway exited during startup; inspect the gateway log");
   })();
+}
+async function spawnHermes() {
+  if (shuttingDown) throw new WebappError("Monitor is shutting down");
+  if (gatewayCrashLoop) throw new WebappError("Gateway crash loop; inspect logs and retry manually", 409);
+  if (process.platform !== "linux") throw new WebappError("Gateway ownership requires Linux /proc");
+  if (gatewayStarting) return gatewayStarting;
+  gatewayStarting = gatewayPortStartup.start();
   try { return await gatewayStarting; } finally { gatewayStarting = null; }
 }
 
@@ -789,14 +776,12 @@ initChannels({ dataDir: DATA_DIR, log, networkProxy, restartGateway: reason => {
   return channelRestartInFlight;
 }, nodeBin: resolvedNodeBin, nodeDir: resolvedNodeDir });
 
-const WEBAPP_PORT = Number(process.env.WEBAPP_PORT || 9120);
-if (!Number.isInteger(WEBAPP_PORT) || WEBAPP_PORT < 1 || WEBAPP_PORT > 65535) throw new Error("Invalid WEBAPP_PORT");
 const pythonControl = createPythonControl({ runtime: kernelRuntime, home: DATA_DIR, log });
 async function instanceControl(action, payload, { duringShutdown = false } = {}) {
   if (shuttingDown && !(duringShutdown && ["status", "idle"].includes(action))) throw new WebappError("Monitor is shutting down");
   const tracked = inspectGateway();
   if (!["owned", "gone"].includes(tracked.state)) throw new WebappError(tracked.reason || "Gateway PID was replaced", 409);
-  if (action === "configure-default" && tracked.state !== "gone") {
+  if (["configure-default", "configure-ports"].includes(action) && tracked.state !== "gone") {
     throw new WebappError("Gateway is already running; default settings were not changed", 409);
   }
   if (["configure", "external-configure", "idle", "launch"].includes(action)) {
@@ -810,6 +795,11 @@ async function instanceControl(action, payload, { duringShutdown = false } = {})
     if (live.control_ready !== true && !(absent && action !== "launch")) {
       throw new WebappError(live.reason || "Gateway control is not ready; no service settings were changed");
     }
+  }
+  if (action === "configure" && payload?.enabled === true && tracked.state === "gone") {
+    const settings = await pythonControl.control("listener-settings");
+    await servicePorts.choose("webapp", { host: settings.webapp.host, preferred: settings.webapp.port });
+    payload = { ...payload, port: servicePorts.get("webapp") };
   }
   const result = await pythonControl.control(action, payload);
   if (action !== "status") {
@@ -827,7 +817,10 @@ async function instanceControl(action, payload, { duringShutdown = false } = {})
         || tracked.identity.pid !== current.identity.pid || tracked.identity.starttime !== current.identity.starttime))) {
     throw new WebappError(current.reason || "Gateway identity changed during control query", 409);
   }
-  if (result.pid) acceptGatewayPid(result.pid);
+  if (result.pid) {
+    acceptGatewayPid(result.pid);
+    if (!shuttingDown) await gatewayPortStartup.sync(gatewayIdentity);
+  }
   if (result.control_ready && !result.pid) throw new WebappError("Gateway control replied without a verified PID", 409);
   if ((!result.control_ready && (gatewayIdentity || result.state !== "off")) || result.state === "starting") {
     // No invented PID: retain only Python's diagnostic PID. Ownership alone never
@@ -841,26 +834,37 @@ async function instanceControl(action, payload, { duringShutdown = false } = {})
 }
 const webappRuntime = createWebappRuntime({
   control: instanceControl, stopGateway: () => stopOwnedGateway(),
-  basePath: BASE_PATH, port: WEBAPP_PORT, startGateway: spawnHermes,
+  basePath: BASE_PATH, getPort: () => servicePorts.get("webapp"), startGateway: spawnHermes,
   waitGateway: () => waitForGateway(),
   onPid: pid => { if (pid) acceptGatewayPid(pid); },
 });
 const webappProxy = createWebappProxy({
-  port: WEBAPP_PORT, basePath: BASE_PATH,
+  getPort: () => servicePorts.get("webapp"), basePath: BASE_PATH,
   authorize: req => isFnosAdmin(req),
   // 面板注入 WebApp 的界面补丁：ui/webapp-patch/patch.{js,css} 注入到 WebApp 页面，不改动 hermes-src。
   patchDir: `${STATIC_DIR}/webapp-patch`,
 });
 
-if ([GATEWAY_PORT, WEBAPP_PORT].includes(9119)) throw new Error("Dashboard port 9119 must not overlap Gateway or WebApp");
 const dashboardProcess = createDashboardProcess({ appDir: APP_DIR, dataDir: DATA_DIR, varDir: VAR_DIR,
-  runtime: kernelRuntime, basePath: BASE_PATH, log });
+  runtime: kernelRuntime, basePath: BASE_PATH, ports: servicePorts, log });
 const dashboardRuntime = createDashboardRuntime({
-  control: (action, payload) => pythonControl.control(action, payload), process: dashboardProcess, basePath: BASE_PATH,
+  control: (action, payload) => pythonControl.control(action, action === "dashboard-settings" ? { port: servicePorts.get("dashboard") } : payload),
+  process: dashboardProcess, basePath: BASE_PATH, getPort: () => servicePorts.get("dashboard"),
 });
 const dashboardProxy = createDashboardProxy({
-  port: 9119, basePath: BASE_PATH,
+  getPort: () => servicePorts.get("dashboard"), basePath: BASE_PATH,
   authorize: req => isFnosAdmin(req),
+});
+const gatewayPortStartup = createGatewayPortStartup({
+  ports: servicePorts, control: instanceControl, inspect: inspectGateway, launch: spawnHermesProcess,
+  stop: () => stopOwnedGateway(), closing: () => shuttingDown,
+  healthy: async () => {
+    try {
+      const response = await gatewayApi.models(2000);
+      await response.body?.cancel();
+      return response.ok;
+    } catch { return false; }
+  },
 });
 let managementQueue = Promise.resolve();
 function manageServices(action) {
@@ -926,7 +930,8 @@ backupRestore = createBackupRestore({ runtime: kernelRuntime,
 const recoveryApi = createRecoveryApi({ service: backupRestore, token: MONITOR_TOKEN });
 const startKernelUpdate = kernelUpdateJob.start.bind(kernelUpdateJob);
 kernelUpdateJob.start = options => {
-  if (backupBlocked()) throw new WebappError("请先完成备份恢复任务并处理暂停，再更新 Hermes", 409);
+  const gate = backupGate();
+  if (gate) throw new WebappError(gate === "hot" ? "正在备份，完成后再更新 Hermes" : "请先完成备份恢复任务并处理暂停，再更新 Hermes", 409);
   return startKernelUpdate(options);
 };
 const kernelControl = createKernelControl({ runtime: kernelRuntime, checker: kernelUpdateCheck, job: kernelUpdateJob, version: kernelVersion,
@@ -934,8 +939,13 @@ const kernelControl = createKernelControl({ runtime: kernelRuntime, checker: ker
 const handleKernelControl = kernelControl.handle.bind(kernelControl);
 kernelControl.handle = req => {
   const localPath = new URL(req.url).pathname.replace(/^\/app\/[^/]+/, "").replace(/\/+$/, "");
-  if (backupBlocked() && !(req.method === "GET" && ["/api/hermes/kernel", "/api/hermes/update/status"].includes(localPath))) {
-    return Response.json({ ok: false, error: "备份恢复维护期间不能操作内核" }, { status: 409, headers: { "cache-control": "no-store" } });
+  const gate = backupGate();
+  const changesKernel = req.method === "POST" && ["/api/hermes/initialize", "/api/hermes/update"].includes(localPath);
+  const allowed = gate === "hot" ? !changesKernel :
+    req.method === "GET" && ["/api/hermes/kernel", "/api/hermes/update/status"].includes(localPath);
+  if (gate && !allowed) {
+    return Response.json({ ok: false, error: gate === "hot" ? "正在备份，完成后再操作内核" : "备份恢复维护期间不能操作内核" },
+      { status: 409, headers: { "cache-control": "no-store" } });
   }
   return handleKernelControl(req);
 };
@@ -968,6 +978,11 @@ function startDashboardByDefault() {
     .catch(error => log(`[dashboard] 默认启动失败: ${error.message}`));
 }
 export async function startMonitor() {
+  try {
+    const current = inspectGateway();
+    if (current.state === "owned") await gatewayPortStartup.adopt(current.identity);
+    dashboardProcess.inspect();
+  } catch (error) { log(`[ports] 接管已有服务端口失败：${error.message}`); }
   await kernelControlSocket.start();
   githubCredentials.start();
   dashboardAutoStartPending = kernelRuntime.missing();
@@ -1114,7 +1129,7 @@ async function handleFetch(req) {
   // 端口在监听不能证明网关属于本实例。
   if (path === "/api/gateway/health") {
     const status = await getStatus();
-    if (!status.gateway.running) return Response.json({ ok: false, error: "No verified gateway", port: GATEWAY_PORT }, { status: 503, headers: jsonHeaders() });
+    if (!status.gateway.running) return Response.json({ ok: false, error: "No verified gateway", port: servicePorts.get("gateway") }, { status: 503, headers: jsonHeaders() });
     const t0 = Date.now();
     let ok = false, err = null;
     try {
@@ -1123,7 +1138,7 @@ async function handleFetch(req) {
       ok = r.ok;
       if (!ok) err = `HTTP ${r.status}`;
     } catch (e) { err = e?.message || String(e); }
-    return new Response(JSON.stringify({ ok, latency: Date.now() - t0, error: err, port: GATEWAY_PORT }), {
+    return new Response(JSON.stringify({ ok, latency: Date.now() - t0, error: err, port: servicePorts.get("gateway") }), {
       headers: jsonHeaders(),
     });
   }
@@ -1164,8 +1179,8 @@ async function handleFetch(req) {
       token: MONITOR_TOKEN,
       transport: SOCKET_PATH ? "unix" : "tcp",
       socket_path: SOCKET_PATH || null,
-      api_server_port: GATEWAY_PORT,
-      api_server_url: GATEWAY_API,
+      api_server_port: servicePorts.get("gateway"),
+      api_server_url: gatewayApiUrl(),
     }), { headers: jsonHeaders() });
   }
 
@@ -1354,7 +1369,7 @@ async function handleFetch(req) {
     try {
       if (req.method === "GET") {
         const settings = await webappRuntime.externalSettings();
-        return Response.json({ ok: true, ...settings, port: WEBAPP_PORT, addresses: localAddresses() }, { headers: jsonHeaders() });
+        return Response.json({ ok: true, ...settings, port: servicePorts.get("webapp"), port_change: servicePorts.change("webapp"), addresses: localAddresses() }, { headers: jsonHeaders() });
       }
       let body;
       try { body = await req.json(); } catch { body = null; }
@@ -1367,7 +1382,7 @@ async function handleFetch(req) {
       const result = await manageServices(() => webappRuntime.setExternal(payload));
       const scope = result.host && result.host !== "0.0.0.0" ? `（仅 ${result.host}）` : "";
       log(`[webapp] 外部访问已${payload.enabled ? "开启" : "关闭"}${scope}${result.restarted ? "，网关已重启" : ""}`);
-      return Response.json({ ...result, port: WEBAPP_PORT, addresses: localAddresses() }, { headers: jsonHeaders() });
+      return Response.json({ ...result, port: servicePorts.get("webapp"), port_change: servicePorts.change("webapp"), addresses: localAddresses() }, { headers: jsonHeaders() });
     } catch (error) {
       return Response.json({ ok: false, error: error.message }, { status: error.status || 503, headers: jsonHeaders() });
     }

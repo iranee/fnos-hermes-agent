@@ -4,10 +4,15 @@ import { posix as path } from "node:path";
 export const DASHBOARD_ARGS = ["-m", "hermes_cli.main", "dashboard", "--host", "127.0.0.1",
   "--port", "9119", "--no-open", "--skip-build", "--isolated"];
 
+export function dashboardArgs(port = 9119) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Dashboard port");
+  return DASHBOARD_ARGS.map((value, index) => index === 6 ? String(port) : value);
+}
+
 export function createGatewayOwnership(options) { return createOwnership(options, "Gateway"); }
 export function createDashboardOwnership(options) { return createOwnership(options, "Dashboard"); }
 
-function createOwnership({ appDir, dataDir, platform = process.platform,
+function createOwnership({ appDir, dataDir, platform = process.platform, getPort = () => 9119,
   readFile = readFileSync, readlink = readlinkSync, realpath = realpathSync, statFile = statSync,
   uid = process.getuid?.(), kill = process.kill.bind(process),
   now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }, role) {
@@ -24,11 +29,13 @@ function createOwnership({ appDir, dataDir, platform = process.platform,
     if (!/^[RSDZTtXxKWPI]$/.test(fields[0]) || !/^\d+$/.test(fields[19] || "")) throw new Error("Invalid proc state/starttime");
     return { starttime: fields[19], state: fields[0] };
   }
-  function commandMatches(argv) {
+  function commandMatches(argv, expected) {
     // 仅规范化本实例 Python 的可选 -P -m，后续仍使用原有精确参数规则。
     if (python.has(argv[0]) && argv[1] === "-P" && argv[2] === "-m") argv = [argv[0], ...argv.slice(2)];
-    if (role === "Dashboard") return python.has(argv[0]) && argv.length === DASHBOARD_ARGS.length + 1 &&
-      DASHBOARD_ARGS.every((arg, i) => argv[i + 1] === arg);
+    if (role === "Dashboard") {
+      const args = dashboardArgs(expected?.port ?? getPort());
+      return python.has(argv[0]) && argv.length === args.length + 1 && args.every((arg, i) => argv[i + 1] === arg);
+    }
     let args;
     if (argv[0] === `${bin}/hermes`) args = argv.slice(1);
     else if (python.has(argv[0]) && argv[1] === `${bin}/hermes`) args = argv.slice(2);
@@ -160,7 +167,7 @@ function createOwnership({ appDir, dataDir, platform = process.platform,
       const argvText = readFile(`/proc/${pid}/cmdline`, "utf8");
       // managed 只接受显式 launch 记录及 OS 证据。-c 源码和进程名不参与认领。
       const argv = managed ? nulEntries(argvText, "cmdline") : split(argvText);
-      if (!managed && !commandMatches(argv)) throw new Error(`${role} command does not belong to this application`);
+      if (!managed && !commandMatches(argv, expected)) throw new Error(`${role} command does not belong to this application`);
       const envText = readFile(`/proc/${pid}/environ`, "utf8");
       checkEnvironment(managed ? nulEntries(envText, "environ") : split(envText),
         managed ? managedEnvironment(record) : expectedEnv, managed);
@@ -206,15 +213,29 @@ function createOwnership({ appDir, dataDir, platform = process.platform,
     const deadline = now() + Math.min(28000, Math.max(0, timeoutMs));
     const termDeadline = Math.min(deadline - 1000, now() + termMs);
     if (!signal(identity, "SIGTERM")) return { ok: true };
-    let escalated = false;
+    let escalated = false, uncertainUntil, uncertainty;
     for (;;) {
       const result = inspect(identity.pid, identity);
       if (result.state === "gone" || result.state === "replaced") return { ok: true };
-      if (result.state !== "owned") throw new Error(result.reason);
+      if (result.state !== "owned" && uncertainUntil === undefined) {
+        uncertainty = result.reason;
+        uncertainUntil = Math.min(deadline, now() + 1000);
+      }
+      // SIGTERM 后 /proc 可能正被清理；只等待退出证据，不再发送任何信号。
+      if (uncertainUntil !== undefined) {
+        if (now() >= uncertainUntil) throw new Error(uncertainty);
+        await sleep(Math.min(pollMs, Math.max(1, uncertainUntil - now())));
+        continue;
+      }
       if (now() >= deadline) throw new Error("Gateway did not exit within the shutdown deadline");
       if (!escalated && now() >= termDeadline) {
-        if (!signal(identity, "SIGKILL")) return { ok: true };
-        escalated = true;
+        try {
+          if (!signal(identity, "SIGKILL")) return { ok: true };
+          escalated = true;
+        } catch (error) {
+          uncertainty = error.message;
+          uncertainUntil = Math.min(deadline, now() + 1000);
+        }
       }
       await sleep(Math.min(pollMs, Math.max(1, deadline - now())));
     }

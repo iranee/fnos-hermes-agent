@@ -226,11 +226,12 @@ known_command() {
             fi
             ;;
         dashboard)
-            # 只接受手动 Dashboard 命令：不允许其他 host/port、profile 或不安全参数。
+            local dashboard_port="${PROC_ENV[DASHBOARD_PORT]:-9119}"
+            [[ "$dashboard_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( dashboard_port <= 65535 )) || return 1
             [[ ( "${args[0]}" == "$DATA_DIR/venv/bin/python" || "${args[0]}" == "$DATA_DIR/venv/bin/python3" ) &&
                ${#args[@]} == 11 && "${args[1]}" == -m && "${args[2]}" == hermes_cli.main &&
                "${args[3]}" == dashboard && "${args[4]}" == --host && "${args[5]}" == 127.0.0.1 &&
-               "${args[6]}" == --port && "${args[7]}" == 9119 && "${args[8]}" == --no-open &&
+               "${args[6]}" == --port && "${args[7]}" == "$dashboard_port" && "${args[8]}" == --no-open &&
                "${args[9]}" == --skip-build && "${args[10]}" == --isolated ]] || return 1
             ;;
         *) return 1 ;;
@@ -261,18 +262,15 @@ status() {
 
 check_ports() {
     local name port
-    GATEWAY_PORT="${GATEWAY_PORT:-8642}"
-    WEBAPP_PORT="${WEBAPP_PORT:-9120}"
-    for name in GATEWAY_PORT WEBAPP_PORT; do
-        port="${!name}"
+    for name in GATEWAY_PORT WEBAPP_PORT DASHBOARD_PORT; do
+        port="${!name:-}"
+        [[ -n "$port" ]] || continue
         if [[ ! "$port" =~ ^[1-9][0-9]*$ || ${#port} -gt 5 ]] || (( port > 65535 )); then
             log_msg "Invalid $name: $port"
             return 1
         fi
-        [[ "$port" != 9119 ]] || { log_msg "$name conflicts with Dashboard port 9119"; return 1; }
     done
-    [[ "$GATEWAY_PORT" != "$WEBAPP_PORT" ]] || { log_msg 'Gateway and WebApp ports must differ'; return 1; }
-    export GATEWAY_PORT WEBAPP_PORT
+    export GATEWAY_PORT WEBAPP_PORT DASHBOARD_PORT
 }
 
 health_ok() {
@@ -350,7 +348,7 @@ start_process() {
         pid="$found"
     else
         chmod 755 "$APP_DIR" 2>/dev/null
-        log_msg "Starting $BOOT_SCRIPT; DATA_DIR=$DATA_DIR; ports=$GATEWAY_PORT/$WEBAPP_PORT"
+        log_msg "Starting $BOOT_SCRIPT; DATA_DIR=$DATA_DIR; preferred_ports=${GATEWAY_PORT:-8642}/${DASHBOARD_PORT:-9119}/${WEBAPP_PORT:-9120}"
         HOME="$DATA_DIR" HERMES_HOME="$DATA_DIR" MONITOR_SOCKET_PATH="$SOCKET_PATH" BASE_PATH="/app/hermes-agent" "$NODE_BIN" "$BOOT_SCRIPT" >> "$LOG_FILE" 2>&1 &
         pid=$!
     fi

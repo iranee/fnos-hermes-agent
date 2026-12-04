@@ -685,9 +685,9 @@ function closePeer(ws, code, reason) {
  * 传入 patchDir 时，WebApp 页面 HTML 会追加同源的 __fnos/patch.css 与 __fnos/patch.js 外链，
  * 这两个文件直接从 patchDir 提供，不经上游。用于在不改动上游前端的前提下修补界面问题。
  */
-export function createWebappProxy({ port, basePath, authorize, surface = "webapp", patchDir = null }) {
+export function createWebappProxy({ port, getPort = () => port, basePath, authorize, surface = "webapp", patchDir = null }) {
   if (!["webapp", "dashboard"].includes(surface)) throw new TypeError("Invalid official web surface");
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError("Invalid WebApp port");
+  if (typeof getPort !== "function") throw new TypeError("Invalid WebApp port getter");
   if (typeof basePath !== "string" || (basePath && !basePath.startsWith("/")) ||
       /[?#\\%\s]/.test(basePath) || basePath.includes("//") ||
       basePath.split("/").some((part) => part === "." || part === "..")) {
@@ -699,7 +699,6 @@ export function createWebappProxy({ port, basePath, authorize, surface = "webapp
   if (patchDir !== null && (typeof patchDir !== "string" || !patchDir)) {
     throw new TypeError("Invalid WebApp patchDir");
   }
-  const authority = `127.0.0.1:${port}`;
   const prefix = `${basePath.replace(/\/$/, "")}/${surface}`;
   const embeddable = surface === "webapp";
   const patching = embeddable && patchDir !== null;
@@ -719,6 +718,12 @@ export function createWebappProxy({ port, basePath, authorize, surface = "webapp
     try { if (await authorize(req) !== true) return failure(401); }
     catch { return failure(401); }
     if (closed || req.signal.aborted) return failure(503);
+    let currentPort;
+    try {
+      currentPort = getPort();
+      if (!Number.isInteger(currentPort) || currentPort < 1 || currentPort > 65535) return failure(503);
+    } catch { return failure(503); }
+    const authority = `127.0.0.1:${currentPort}`;
     const headers = {};
     const hop = hopHeaders(req.headers);
     for (const [name, value] of req.headers) {
@@ -732,7 +737,7 @@ export function createWebappProxy({ port, basePath, authorize, surface = "webapp
     if (req.headers.has("origin")) headers.origin = `http://${authority}`;
     headers["x-forwarded-prefix"] = prefix;
     // Authorization 和 Hermes 自身的认证头保持不动，Cookie 只去掉同名里靠后的。
-    return { headers, path: (url.pathname.slice(prefix.length) || "/") + url.search };
+    return { port: currentPort, authority, headers, path: (url.pathname.slice(prefix.length) || "/") + url.search };
   }
 
   async function handleHttp(req) {
@@ -760,7 +765,7 @@ export function createWebappProxy({ port, basePath, authorize, surface = "webapp
       // 注入时整段读完响应体再 resolve。此时上游请求的 close 先于读取完成触发，不能当作失败。
       let buffering = false;
       const upstream = http.request({
-        hostname: "127.0.0.1", port, path: prepared.path,
+        hostname: "127.0.0.1", port: prepared.port, path: prepared.path,
         method: slashBundle ? "GET" : req.method, headers: prepared.headers, agent,
       });
       requests.add(upstream);
@@ -917,7 +922,7 @@ export function createWebappProxy({ port, basePath, authorize, surface = "webapp
       req.signal.addEventListener("abort", abort, { once: true });
       try {
         // 在固定的 authority 之后拼接。即使路径以 // 开头也改不了主机。
-        state.upstream = new WebSocket(`ws://127.0.0.1:${port}${prepared.path}`, protocols, {
+        state.upstream = new WebSocket(`ws://${prepared.authority}${prepared.path}`, protocols, {
           headers: prepared.headers, followRedirects: false, perMessageDeflate: false,
           handshakeTimeout: CONNECT_TIMEOUT, maxPayload: MAX_MESSAGE_BYTES,
         });

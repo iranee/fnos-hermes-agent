@@ -1,11 +1,13 @@
-import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, openSync, closeSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, openSync, closeSync, readSync, fstatSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createDashboardOwnership, DASHBOARD_ARGS } from "./process-ownership.js";
+import { createDashboardOwnership, dashboardArgs } from "./process-ownership.js";
+import { addressInUse, validPort } from "./service-ports.js";
 import { WebappError } from "./webapp-runtime.js";
 
-export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, basePath = "", log = () => {} }) {
-  const ownership = createDashboardOwnership({ appDir, dataDir });
+export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, ports, basePath = "", log = () => {}, waitMs = 60000 }) {
+  const getPort = () => ports?.get("dashboard") ?? record?.port ?? 9119;
+  const ownership = createDashboardOwnership({ appDir, dataDir, getPort });
   const pidFile = `${varDir}/dashboard.pid`;
   const stateFile = `${varDir}/dashboard-state.json`;
   const prefix = `${basePath}/dashboard`;
@@ -44,7 +46,8 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
         !/^dashboard-ready-[a-f0-9]{24}\.json$/.test(value.ready_file)) {
       throw new WebappError("Invalid Dashboard launch record", 409);
     }
-    record = value;
+    if (value.port !== undefined && !validPort(value.port)) throw new WebappError("Invalid Dashboard launch port", 409);
+    record = { ...value, port: value.port ?? 9119 };
     return record;
   }
   function clear(current) {
@@ -66,25 +69,40 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
       clear(current);
       return { state: "gone" };
     }
-    return { ...result, public_url: current.public_url };
+    if (result.state === "owned") ports?.adopt("dashboard", current.port);
+    return { ...result, port: current.port, public_url: current.public_url };
   }
-  async function start() {
+  async function launch(port) {
     if (closing) throw new WebappError("Dashboard process is shutting down");
-    if (starting) return starting;
-    starting = (async () => {
+    return (async () => {
       const current = inspect();
       if (current.state === "owned") return current;
       if (current.state !== "gone") throw new WebappError(current.reason || "Cannot verify Dashboard ownership", 409);
       if (process.platform !== "linux") throw new WebappError("Dashboard ownership requires Linux /proc");
       mkdirSync(`${dataDir}/logs`, { recursive: true });
       const readyFile = `dashboard-ready-${randomBytes(12).toString("hex")}.json`;
-      const command = runtime ? runtime.command(DASHBOARD_ARGS.slice(2)) : {
-        executable: `${dataDir}/venv/bin/python`, args: DASHBOARD_ARGS, cwd: dataDir,
+      const args = dashboardArgs(port);
+      const command = runtime ? runtime.command(args.slice(2)) : {
+        executable: `${dataDir}/venv/bin/python`, args, cwd: dataDir,
         env: { ...env, HERMES_WEB_DIST: env?.HERMES_WEB_DIST || `${appDir}/hermes-src/hermes_cli/web_dist` },
       };
       const launch = command.selected?.kind === "source" ? { id: command.selected.id, root: command.selected.root,
         token: randomBytes(32).toString("hex") } : null;
-      const fd = openSync(`${dataDir}/logs/dashboard.log`, "a", 0o600);
+      const logFile = `${dataDir}/logs/dashboard.log`;
+      const fd = openSync(logFile, "a", 0o600);
+      const logStart = fstatSync(fd).size;
+      function exitedError() {
+        let text = "";
+        const logFd = openSync(logFile, "r");
+        try {
+          const size = fstatSync(logFd).size;
+          const buffer = Buffer.alloc(Math.min(8192, Math.max(0, size - logStart)));
+          text = buffer.subarray(0, readSync(logFd, buffer, 0, buffer.length, Math.max(logStart, size - buffer.length))).toString("utf8");
+        } finally { closeSync(logFd); }
+        const error = new WebappError("Dashboard exited during startup; inspect dashboard.log");
+        if (addressInUse(text)) error.code = "EADDRINUSE";
+        return error;
+      }
       let child, identity, exited = false;
       try {
         const clean = { ...command.env };
@@ -92,7 +110,7 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
         child = spawn(command.executable, command.args, {
           cwd: command.cwd, env: { ...clean,
             ...(launch ? { FNOS_LAUNCH_TOKEN: launch.token, FNOS_LAUNCH_ROLE: "Dashboard" } : {}),
-            HERMES_DESKTOP_READY_FILE: `${varDir}/${readyFile}` },
+            DASHBOARD_PORT: String(port), HERMES_DESKTOP_READY_FILE: `${varDir}/${readyFile}` },
           stdio: ["ignore", fd, fd], detached: true,
         });
       } finally { closeSync(fd); }
@@ -113,7 +131,7 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
       while (!exited) {
         const verified = launch ? ownership.claim(child.pid, launch) : ownership.inspect(child.pid);
         if (verified.state === "owned") {
-          identity = { ...verified.identity, public_url: "", ready_file: readyFile };
+          identity = { ...verified.identity, port, public_url: "", ready_file: readyFile };
           record = identity;
           const temporary = `${stateFile}.${readyFile}.tmp`;
           try {
@@ -128,9 +146,18 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
             throw new WebappError(`${error.message}${failures.length ? `; Dashboard cleanup failed: ${failures.join("; ")}` : ""}`);
           }
           child.unref();
-          const live = inspect();
-          if (live.state !== "owned") throw new WebappError(live.reason || "Dashboard exited during startup; inspect dashboard.log");
-          return live;
+          const readyDeadline = Date.now() + waitMs;
+          while (!exited && !closing && Date.now() < readyDeadline) {
+            const live = inspect();
+            if (live.state !== "owned") throw new WebappError(live.reason || "Dashboard identity changed during startup");
+            if (await healthy()) {
+              ports?.confirm("dashboard", port);
+              return live;
+            }
+            await sleep(200);
+          }
+          if (exited) throw exitedError();
+          throw new WebappError(closing ? "Dashboard process is shutting down" : "Dashboard did not become ready in time; inspect dashboard.log");
         }
         if (Date.now() >= deadline) {
           const failure = new WebappError(verified.reason || "Cannot verify spawned Dashboard");
@@ -146,7 +173,31 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
         await sleep(25);
       }
       remove(`${varDir}/${readyFile}`);
-      throw new WebappError("Dashboard exited during startup; inspect dashboard.log");
+      throw exitedError();
+    })();
+  }
+  async function start() {
+    if (closing) throw new WebappError("Dashboard process is shutting down");
+    if (starting) return starting;
+    starting = (async () => {
+      const current = inspect();
+      if (current.state === "owned") return current;
+      if (current.state !== "gone") throw new WebappError(current.reason || "Cannot verify Dashboard ownership", 409);
+      const exclude = [];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const port = ports ? await ports.choose("dashboard", { exclude }) : getPort();
+        try { return await launch(port); }
+        catch (error) {
+          const live = inspect();
+          if (live.state === "owned") {
+            const identity = record;
+            await ownership.stop(identity);
+            clear(identity);
+          } else if (live.state !== "gone") throw error;
+          if (!ports || !addressInUse(error) || attempt === 2) throw error;
+          exclude.push(port);
+        }
+      }
     })();
     try { return await starting; } finally { starting = null; }
   }
@@ -155,10 +206,11 @@ export function createDashboardProcess({ appDir, dataDir, varDir, env, runtime, 
     if (current.state !== "owned") return false;
     let ready;
     try { ready = JSON.parse(read(`${varDir}/${record.ready_file}`)); } catch { return false; }
-    if (ready?.port !== 9119) return false;
+    const port = record.port;
+    if (ready?.port !== port) return false;
     try {
-      const response = await fetch("http://127.0.0.1:9119/", {
-        headers: { Host: "127.0.0.1:9119", "X-Forwarded-Prefix": prefix },
+      const response = await fetch(`http://127.0.0.1:${port}/`, {
+        headers: { Host: `127.0.0.1:${port}`, "X-Forwarded-Prefix": prefix },
         redirect: "manual", signal: AbortSignal.timeout(2000),
       });
       if (!response.ok) return false;

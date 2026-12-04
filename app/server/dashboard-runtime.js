@@ -1,6 +1,6 @@
 import { WebappError } from "./webapp-runtime.js";
 
-export function createDashboardRuntime({ control, process: service, basePath, waitMs = 60000, pollMs = 600 }) {
+export function createDashboardRuntime({ control, process: service, basePath, getPort = () => 9119, waitMs = 60000, pollMs = 600 }) {
   let queue = Promise.resolve();
   let cached;
   let checkedAt = 0;
@@ -50,7 +50,7 @@ export function createDashboardRuntime({ control, process: service, basePath, wa
         current = { state: "gone" }; healthy = false; error = failure.message;
       }
       const running = current.state === "owned";
-      cached = { assets_ready: null, ...config, public_url: "", port: 9119, running, healthy, pid: current.identity?.pid || null,
+      cached = { assets_ready: null, ...config, public_url: "", port: current.port ?? getPort(), running, healthy, pid: current.identity?.pid || null,
         error: error || (running && !healthy ? "Dashboard is starting or unavailable; inspect its log" : "") };
       checkedAt = Date.now();
       return cached;

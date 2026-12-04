@@ -1,6 +1,7 @@
 """Create private-data ZIPs and validate archives for the official importer."""
 from contextlib import closing
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -36,6 +37,17 @@ BLOCKED_NAMES = frozenset({
 })
 LIMITS = {"entries": 100000, "total": 16 * 1024**3, "member": 4 * 1024**3,
           "ratio": 2000, "reserve": 64 * 1024**2}
+SQLITE_MAGIC = b"SQLite format 3\x00"
+CORE_DATABASES = frozenset({"state.db", "shared-state.db"})
+SQLITE_BUSY_CODES = (5, 6)  # SQLITE_BUSY, SQLITE_LOCKED
+# Files this small are read whole and re-read while a writer is mid-update.
+SETTLE_BYTES = 4 * 1024**2
+SNAPSHOT_BUSY_SECONDS = 60
+SNAPSHOT_RESTARTS = 20
+
+
+class SnapshotRestarted(Exception):
+    """Another connection wrote the source, so a stepped copy began again."""
 
 
 def parts(name):
@@ -288,32 +300,45 @@ def create_archive(spec):
     if not output.parent.is_dir() or output.exists() or output.is_symlink():
         raise ValueError("备份目标已存在或目录不可用")
     extra = spec.get("protectedPaths", [])
-    files, total, skipped = [], 0, 0
-    def sqlite_sidecars(file):
-        return tuple(Path(str(file) + suffix) for suffix in ("-wal", "-shm", "-journal"))
+    files, total = [], 0
+    # The services keep running: a file that is rewritten, replaced or deleted
+    # under the backup is stored as read, or counted here. It never fails the run.
+    counts = {"skipped": 0, "changed": 0, "vanished": 0}
 
-    def sqlite_source(file, before):
+    def open_source(file):
         no_links(file.parent, root)
-        opened = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(opened, "rb") as stream:
-            actual = os.fstat(stream.fileno())
-            if not stat.S_ISREG(actual.st_mode) or (actual.st_dev, actual.st_ino) != (before.st_dev, before.st_ino):
-                raise ValueError("备份过程中源文件被替换")
-            magic = stream.read(16) == b"SQLite format 3\x00"
-        return magic or file.name in {"state.db", "shared-state.db"}
+        try:
+            stream = os.fdopen(os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb")
+        except (FileNotFoundError, NotADirectoryError):
+            counts["vanished"] += 1
+            return None
+        except OSError as error:
+            if error.errno != errno.ELOOP:
+                raise
+            counts["skipped"] += 1
+            return None
+        if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return stream
+        stream.close()
+        counts["skipped"] += 1
+        return None
 
     def checked_sidecars(file):
         no_links(file, root)
-        sidecars = sqlite_sidecars(file)
+        sidecars = tuple(Path(str(file) + suffix) for suffix in ("-wal", "-shm", "-journal"))
         for sidecar in sidecars:
             no_links(sidecar, root)
         return sidecars
 
     def scan(folder):
-        nonlocal total, skipped
+        nonlocal total
         no_links(folder, root)
         sidecars = set()
-        with os.scandir(folder) as entries:
+        try:
+            listing = os.scandir(folder)
+        except FileNotFoundError:
+            return
+        with listing as entries:
             # Each base name sorts before its own suffixes. Classify the base
             # first so a live sidecar is never read as a separate source file.
             for entry in sorted(entries, key=lambda entry: os.path.normcase(entry.name)):
@@ -321,21 +346,29 @@ def create_archive(spec):
                 rel = file.relative_to(root).as_posix()
                 if file in sidecars or excluded(rel, extra):
                     continue
-                s = entry.stat(follow_symlinks=False)
+                try:
+                    s = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    counts["vanished"] += 1
+                    continue
                 if stat.S_ISLNK(s.st_mode) or getattr(s, "st_file_attributes", 0) & 0x400:
-                    skipped += 1
+                    counts["skipped"] += 1
                 elif stat.S_ISDIR(s.st_mode):
                     scan(file)
                 elif stat.S_ISREG(s.st_mode):
                     total += s.st_size
                     if len(files) >= LIMITS["entries"] or total > LIMITS["total"] or s.st_size > LIMITS["member"]:
                         raise ValueError("私有数据超过当前 ZIP 容量上限")
-                    sqlite = sqlite_source(file, s)
+                    stream = open_source(file)
+                    if stream is None:
+                        continue
+                    with stream:
+                        sqlite = stream.read(16) == SQLITE_MAGIC or file.name in CORE_DATABASES
                     if sqlite:
                         sidecars.update(checked_sidecars(file))
-                    files.append((file, rel, s, sqlite))
+                    files.append((file, rel))
                 else:
-                    skipped += 1
+                    counts["skipped"] += 1
 
     no_links(root, Path(root.anchor))
     no_links(state, Path(state.anchor))
@@ -346,55 +379,124 @@ def create_archive(spec):
         raise ValueError("备份目录剩余空间不足")
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w+b") as raw, tempfile.TemporaryDirectory(prefix="backup-", dir=state) as tmp:
-        expanded = 0
+        expanded, written, live_sidecars = 0, 0, set()
+
+        def snapshot(file, wal, target):
+            # Same route as the official exporter. WAL: one step, since a WAL reader never blocks
+            # a writer and a stepped copy starts over on every foreign write. Rollback journal:
+            # short steps so writers are not held, then one step if they keep restarting the copy.
+            busy_until = time.monotonic() + SNAPSHOT_BUSY_SECONDS
+            stepped, last = False, None
+
+            def progress(status, remaining, _total):
+                nonlocal busy_until, last
+                if status & 0xFF in SQLITE_BUSY_CODES:
+                    if time.monotonic() > busy_until:
+                        raise ValueError("数据库持续被占用，快照超时，备份未完成")
+                    return
+                busy_until = time.monotonic() + SNAPSHOT_BUSY_SECONDS
+                size = target.stat().st_size
+                if size > LIMITS["member"] or expanded + size > LIMITS["total"]:
+                    raise ValueError("数据库快照超过当前 ZIP 容量上限")
+                if stepped and last is not None and remaining >= last:
+                    raise SnapshotRestarted()
+                last = remaining
+
+            with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=0)) as live, \
+                    closing(sqlite3.connect(target, timeout=5)) as saved:
+                restarts = 0 if wal else SNAPSHOT_RESTARTS
+                while True:
+                    stepped, last = restarts > 0, None
+                    try:
+                        live.backup(saved, pages=256 if stepped else -1, progress=progress, sleep=0.05)
+                        break
+                    except SnapshotRestarted:
+                        restarts -= 1
+                    except sqlite3.OperationalError as error:
+                        # sqlite3 retries plain busy itself; extended busy codes surface here.
+                        code = getattr(error, "sqlite_errorcode", None)
+                        if code is None or code & 0xFF not in SQLITE_BUSY_CODES:
+                            raise
+                        progress(code, 0, 0)
+                        time.sleep(0.1)
+                if saved.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise ValueError("数据库快照校验失败")
+
+        def settled(stream):
+            data = b""
+            for attempt in range(3):
+                if attempt:
+                    time.sleep(0.05)
+                before = os.fstat(stream.fileno())
+                stream.seek(0)
+                data = stream.read(SETTLE_BYTES)
+                after = os.fstat(stream.fileno())
+                if len(data) == after.st_size and (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                    return data, True
+            return data, False
+
+        def store(archive, stream, rel):
+            """Write one open file as a member; False when it was still being written while read."""
+            nonlocal expanded
+            opened = os.fstat(stream.fileno())
+            data, steady = settled(stream) if opened.st_size <= SETTLE_BYTES else (None, True)
+            # A larger file is read up to the size it had when opened, so an appended log ends cleanly.
+            size = opened.st_size if data is None else len(data)
+            expanded += size
+            if size > LIMITS["member"] or expanded > LIMITS["total"]:
+                raise ValueError("私有数据超过当前 ZIP 容量上限")
+            stamp = time.localtime(opened.st_mtime)[:6]
+            info = zipfile.ZipInfo("hermes/" + rel, min(max(stamp, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 59)))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info._compresslevel = 1
+            info.external_attr = (stat.S_IFREG | 0o600) << 16
+            with archive.open(info, "w", force_zip64=True) as member:
+                if data is not None:
+                    if data:
+                        member.write(data)
+                    return steady
+                stream.seek(0)
+                left = size
+                while left:
+                    chunk = stream.read(min(1024 * 1024, left))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+                    member.write(chunk)
+            closed = os.fstat(stream.fileno())
+            return not left and (opened.st_size, opened.st_mtime_ns) == (closed.st_size, closed.st_mtime_ns)
+
         with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
-            for index, (file, rel, before, sqlite) in enumerate(files):
-                source = file
-                if sqlite_source(file, before) != sqlite:
-                    raise ValueError("备份过程中源数据库分类发生变化，请稍后重试")
-                if sqlite:
-                    checked_sidecars(file)
-                    current = regular(file)
-                    if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
-                        raise ValueError("备份过程中源数据库被替换")
-                    source = Path(tmp) / f"{index}.db"
-                    deadline = time.monotonic() + 120
-                    def progress(*_):
-                        if time.monotonic() > deadline:
-                            raise ValueError("数据库快照超时，备份未完成")
-                        if source.stat().st_size > LIMITS["member"] or expanded + source.stat().st_size > LIMITS["total"]:
-                            raise ValueError("数据库快照超过当前 ZIP 容量上限")
-                    with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=5)) as live:
-                        with closing(sqlite3.connect(source, timeout=5)) as saved:
-                            live.backup(saved, pages=256, progress=progress, sleep=0.05)
-                            if saved.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                                raise ValueError("数据库快照校验失败")
-                opened = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                with os.fdopen(opened, "rb") as stream:
-                    actual = os.fstat(stream.fileno())
-                    if not stat.S_ISREG(actual.st_mode) or source == file and (actual.st_dev, actual.st_ino) != (before.st_dev, before.st_ino):
-                        raise ValueError("备份过程中源文件被替换")
-                    expanded += actual.st_size
-                    if actual.st_size > LIMITS["member"] or expanded > LIMITS["total"]:
-                        raise ValueError("私有数据超过当前 ZIP 容量上限")
-                    info = zipfile.ZipInfo.from_file(source, arcname="hermes/" + rel, strict_timestamps=False)
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    info._compresslevel = 1
-                    info.external_attr = (stat.S_IFREG | 0o600) << 16
-                    count = 0
-                    with archive.open(info, "w", force_zip64=True) as member:
-                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                            count += len(chunk)
-                            if count > actual.st_size or count > LIMITS["member"]:
-                                raise ValueError("备份过程中源文件大小发生变化")
-                            member.write(chunk)
-                    after = file.lstat()
-                    if count != actual.st_size or not stat.S_ISREG(after.st_mode) or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-                        raise ValueError("备份过程中源文件被替换或读取不完整")
-                    if source == file and (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                        raise ValueError("备份过程中业务文件被修改，请稍后重试")
-                if source != file:
-                    source.unlink()
+            for index, (file, rel) in enumerate(files):
+                if file in live_sidecars:
+                    continue
+                stream = open_source(file)
+                if stream is None:
+                    continue
+                with stream:
+                    head = stream.read(19)
+                    if head[:16] != SQLITE_MAGIC and file.name not in CORE_DATABASES:
+                        if not store(archive, stream, rel):
+                            counts["changed"] += 1
+                        written += 1
+                        continue
+                # Classified again here: a file that became a database after the scan
+                # must not have its live sidecars stored as ordinary files further on.
+                live_sidecars.update(checked_sidecars(file))
+                target = Path(tmp) / f"{index}.db"
+                try:
+                    snapshot(file, head[18:19] == b"\x02", target)
+                except sqlite3.OperationalError:
+                    if os.path.lexists(file):
+                        raise
+                    counts["vanished"] += 1
+                    continue
+                with open(target, "rb") as saved:
+                    store(archive, saved, rel)
+                target.unlink()
+                written += 1
+        if not written:
+            raise ValueError("当前私有目录没有可备份的文件")
         raw.flush()
         os.fsync(raw.fileno())
     if os.name != "nt":
@@ -403,7 +505,7 @@ def create_archive(spec):
             os.fsync(fd)
         finally:
             os.close(fd)
-    return {"files": len(files), "skipped": skipped}
+    return {"files": written, **counts}
 
 
 def protected_receipt(spec):

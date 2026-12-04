@@ -6,12 +6,15 @@
   'use strict';
   if (window.__fnosWebappPatch) return;
 
-  const VERSION = '11';
+  const VERSION = '32';
   const TAG = '[fnos-webapp-patch]';
   const touchQuery = window.matchMedia ? window.matchMedia('(hover: none), (pointer: coarse)') : null;
   const narrowQuery = window.matchMedia ? window.matchMedia('(max-width: 639.98px)') : null;
   const browserHost = () => document.documentElement.getAttribute('data-hermes-desktop-host') === 'browser';
   const touchLayout = () => browserHost() && Boolean(touchQuery && touchQuery.matches);
+  // 上游 main（2026-12）有两套外观：新外观在 <html> 上写 data-shell="portal"，经典外观没有这个属性。
+  // 新外观的图标换成了 svg[data-pixel-icon]，菜单本身已按触屏排版，所以只接行为，标记另起一套名字，不套经典外观的样式。
+  const portalShell = () => document.documentElement.getAttribute('data-shell') === 'portal';
 
   function syncVoiceEntries() {
     const available = window.parent === window && touchQuery && narrowQuery && !touchQuery.matches && !narrowQuery.matches;
@@ -41,6 +44,22 @@
   const DISABLED_MESSAGE = '后端更新已停用，请在 Hermes 管理面板的「更新」页面检查和升级 Hermes。';
   const DISABLED_CODE = 'FNOS_UPDATE_DISABLED';
   const updateBridges = new WeakMap();
+  // 命令中心「系统」页的「更新 Hermes」按钮（command-center/index.tsx）直接发升级请求，被拒后上游在同一轮里
+  // 刷新状态把报错清掉，点了像没反应。升级请求被拒时自己显示一条说明，几秒后收起，点一下也收起。
+  let updateNotice = null;
+  let updateNoticeTimer = 0;
+  function showUpdateDisabledNotice() {
+    if (!updateNotice) {
+      updateNotice = document.createElement('div');
+      updateNotice.setAttribute('data-fnos-update-notice', '');
+      updateNotice.setAttribute('role', 'status');
+      updateNotice.textContent = DISABLED_MESSAGE;
+      updateNotice.addEventListener('click', () => updateNotice.remove());
+    }
+    if (!updateNotice.isConnected) document.body.appendChild(updateNotice);
+    clearTimeout(updateNoticeTimer);
+    updateNoticeTimer = setTimeout(() => updateNotice.remove(), 6000);
+  }
 
   function blockedUpdateRequest(request) {
     if (!request || typeof request.path !== 'string') return false;
@@ -54,8 +73,20 @@
     const original = bridge.api;
     const wrapped = function (...args) {
       if (!browserHost() || !blockedUpdateRequest(args[0])) return original.apply(this, args);
+      // 新外观「关于与更新」的“机器”一栏没有卡片可盖：按上游“后端不支持自更新”的应答返回，
+      // 上游自己就不显示检查按钮和“无法连接更新服务器”。升级请求仍然拒绝。
+      if (portalShell() && args[0].path.split('?')[0] === UPDATE_CHECK_PATH) {
+        const disabled = version => ({
+          install_method: 'fnos', current_version: version, behind: null, update_available: false,
+          can_apply: false, update_command: null, message: DISABLED_MESSAGE,
+        });
+        // 版本取自健康接口，命令面板的“更新 Hermes”一行靠它显示后端版本。
+        return Promise.resolve().then(() => bridge.getVersion()).then(
+          info => disabled(String((info && (info.backendVersion || info.appVersion)) || '')), () => disabled(''));
+      }
       const error = new Error(DISABLED_MESSAGE);
       error.code = DISABLED_CODE;
+      if (args[0].path.split('?')[0] === UPDATE_APPLY_PATH) showUpdateDisabledNotice();
       return Promise.reject(error);
     };
     try {
@@ -115,7 +146,7 @@
     const actions = card.querySelector(':scope > div.mt-3.flex.flex-wrap.items-center.gap-4');
     return Boolean(row?.matches('div.flex.items-start.gap-2') && row !== actions &&
       row.querySelector(':scope > div.min-w-0 > p.font-medium') &&
-      actions?.querySelector(':scope > button[data-slot="button"][data-variant="textStrong"] > svg.tabler-icon-refresh'));
+      actions?.querySelector(':scope > button[data-slot="button"][data-variant="textStrong"] > :is(svg.tabler-icon-refresh, svg[data-pixel-icon="refresh"])'));
   }
   // browser 宿主的 getVersion 读健康接口的 displayVersion，与设置「关于」里的后端版本同源；不经过被拒绝的更新检查。
   let backendVersion = null, backendVersionRequest = null, backendVersionAt = 0;
@@ -174,7 +205,7 @@
   const MODEL_TRIGGER = '[data-slot="composer-root"] button:is([data-slot="dropdown-menu-trigger"], [data-slot="tooltip-trigger"])[aria-haspopup="menu"][aria-label]';
   const PIN_SUFFIX = / — (?:已由你固定；新对话将使用此模型而非“设置”中的默认模型|pinned by you; new chats use this instead of the Settings default)$/;
   function modelName(pill) {
-    if (!pill?.matches(MODEL_TRIGGER) || !pill.querySelector(':scope > svg.tabler-icon-chevron-down')) return null;
+    if (!pill?.matches(MODEL_TRIGGER) || !pill.querySelector(':scope > svg.tabler-icon-chevron-down, :scope > svg[data-pixel-icon="chevron-down"]')) return null;
     const title = (pill.getAttribute('aria-label') || '').replace(PIN_SUFFIX, '');
     return /^(?:模型|Model) · [\s\S]+: ([\s\S]+)$/.exec(title)?.[1]?.trim() || null;
   }
@@ -193,8 +224,9 @@
   }
   /* ---- 修补 7：v0.23.1 模型菜单「编辑模型…」打开的 ModelVisibilityDialog（model-visibility-dialog.tsx）----
      dialog-content 的内容区依次是 dialog-header、「搜索图标 + 文本输入」行、模型列表。按这个结构关联，
-     不按标题文字匹配；样式在 patch.css 里按模型菜单的样子放大并改为不透明。 */
-  const MODEL_DIALOG_SEARCH = '[data-slot="dialog-content"] > div > [data-slot="dialog-header"] + div > svg + input[type="text"]';
+     不按标题文字匹配；样式在 patch.css 里按模型菜单的样子放大并改为不透明。
+     搜索行是不带 data-slot 的普通 div；「新建群聊」等对话框用的 SearchField（data-slot="search-field"）结构相同，要排除。 */
+  const MODEL_DIALOG_SEARCH = '[data-slot="dialog-content"] > div > [data-slot="dialog-header"] + div:not([data-slot]) > svg + input[type="text"]';
   function linkedModelDialog(input) {
     if (!(input instanceof HTMLInputElement) || !input.matches(MODEL_DIALOG_SEARCH)) return null;
     const list = input.parentElement.nextElementSibling;
@@ -205,7 +237,29 @@
   // 编辑模型弹窗只在触屏或窄屏上拦，免得一打开键盘就盖住半个列表；桌面保持上游的自动聚焦。
   const handheld = () => Boolean((touchQuery && touchQuery.matches) || (narrowQuery && narrowQuery.matches));
   const mobileModelInput = input => browserHost() && (linkedModelMenu(input) || (handheld() && linkedModelDialog(input)));
-  const taggedSearch = input => input.hasAttribute('data-fnos-model-search') || input.hasAttribute('data-fnos-dialog-search');
+  const taggedSearch = input => input.hasAttribute('data-fnos-model-search') || input.hasAttribute('data-fnos-portal-model-search') ||
+    input.hasAttribute('data-fnos-dialog-search');
+  // 资源库页（library-page.tsx）切换标签时无条件走 closePreview()，找不到「打开预览的那一行」就把焦点
+  // 落到搜索框，手机上每点一次标签都弹键盘。这个搜索框只有这一处程序聚焦，触屏上整个拦掉；
+  // 手指点搜索框走浏览器自身的聚焦，不经过 focus()，不受影响。
+  const LIBRARY_SEARCH = '[data-slot="search-field"].library-search > input[type="text"]';
+  const librarySearchInput = input => touchLayout() && input.matches(LIBRARY_SEARCH);
+  // 弹层里带搜索行的选择列表（外观页「切换语言」等，上游 CommandInput autoFocus + Radix 挂载聚焦）：
+  // 触屏上一打开键盘就盖住列表。这类搜索框没有别的程序聚焦，触屏上整个拦掉，焦点由 Radix 落到弹层本身；
+  // 手指点搜索框照常聚焦。命令面板是对话框，不在弹层里，不受影响。
+  const POPOVER_SEARCH = '[data-slot="popover-content"] input[data-slot="command-input"]';
+  const popoverSearchInput = input => touchLayout() && input.matches(POPOVER_SEARCH);
+  // 设置里的自由输入下拉（settings/combobox-input.tsx：对话字体、终端字体等）：点右侧箭头只是想看选项，
+  // 上游在同一个点击里顺手 focus() 输入框，触屏上键盘跟着弹出来盖住列表。触屏上只拦这一下，列表照常展开；
+  // 手指点输入框照常聚焦打字。React 的点击处理在本次派发内同步执行，派发结束即清掉标记。
+  const COMBO_CHEVRON = 'input[role="combobox"][aria-autocomplete="list"] + button';
+  let comboChevronInput = null;
+  document.addEventListener('click', event => {
+    const button = touchLayout() && event.target instanceof Element && event.target.closest(COMBO_CHEVRON);
+    comboChevronInput = button ? button.previousElementSibling : null;
+    if (comboChevronInput) setTimeout(() => { comboChevronInput = null; }, 0);
+  }, true);
+  const skipFocus = function () {};
   // React commitMount 的 autoFocus 早于 MutationObserver 给 input 打标记，未打标记即挂载期。
   // 仅为精确关联 input 返回实例 guard，其他 input 的 focus 仍是原函数。
   const inputFocusDescriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'focus');
@@ -216,12 +270,18 @@
       configurable: true,
       enumerable: inputFocusDescriptor?.enumerable || false,
       get() {
+        if (this === comboChevronInput || librarySearchInput(this) || popoverSearchInput(this)) return skipFocus;
         if (!mobileModelInput(this)) return originalInputFocus;
         let guard = inputFocusGuards.get(this);
         if (!guard) {
           const input = this;
           guard = function (...args) {
-            if (this === input && !taggedSearch(input) && mobileModelInput(input)) return;
+            if (this === input && !taggedSearch(input) && mobileModelInput(input)) {
+              // 编辑模型弹窗：焦点交给弹窗本身。不交的话 Radix 会顺着找下一个可聚焦的按钮，给它画一圈焦点框。
+              const dialog = linkedModelDialog(input);
+              if (dialog) HTMLElement.prototype.focus.call(dialog, { preventScroll: true });
+              return;
+            }
             return originalInputFocus.apply(this, args);
           };
           inputFocusGuards.set(input, guard);
@@ -231,6 +291,25 @@
       set(value) { Object.defineProperty(this, 'focus', { configurable: true, writable: true, value }); },
     });
   }
+  // 对话框的焦点管理（Radix FocusScope）挂载时对第一个输入框先 focus() 再 select()；
+  // select() 在 Chromium 里同样会把输入框聚焦，只拦 focus() 拦不住。挂载期（未打标记）一并拦掉。
+  const originalInputSelect = HTMLInputElement.prototype.select;
+  HTMLInputElement.prototype.select = function (...args) {
+    if (popoverSearchInput(this) || (!taggedSearch(this) && mobileModelInput(this))) return;
+    return originalInputSelect.apply(this, args);
+  };
+  // 带搜索行的选择类对话框（如「新建群聊」）：Radix 挂载时把焦点给第一个可聚焦元素，也就是搜索框，
+  // 手机上一打开键盘就盖住下面的列表。触屏上改为把焦点交给对话框本身；手指点搜索框照常聚焦。
+  // 这个挂载聚焦事件不冒泡，但 document 的捕获阶段收得到。第一个可聚焦元素是名称等输入框的对话框不受影响。
+  const FIRST_FOCUSABLE = 'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+  document.addEventListener('focusScope.autoFocusOnMount', event => {
+    const dialog = event.target;
+    if (!touchLayout() || !(dialog instanceof HTMLElement) || !dialog.matches('[data-slot="dialog-content"]')) return;
+    if (!dialog.querySelector(FIRST_FOCUSABLE)?.matches('[data-slot="search-field"] > input')) return;
+    event.preventDefault();
+    dialog.focus({ preventScroll: true });
+  }, true);
+  const MODEL_OWNERS = '[data-fnos-model-menu], [data-fnos-model-submenu], [data-fnos-portal-model-menu], [data-fnos-portal-model-submenu]';
   function syncModelPills() {
     for (const pill of document.querySelectorAll(MODEL_TRIGGER + ', [data-fnos-model-pill]')) {
       const name = browserHost() && modelName(pill);
@@ -251,23 +330,29 @@
       }
       if (label.textContent !== name) label.textContent = name;
     }
+    const portal = portalShell();
     const menus = new Set();
-    for (const input of document.querySelectorAll('[data-slot="dropdown-menu-search"] > input, [data-fnos-model-search]')) {
+    for (const input of document.querySelectorAll('[data-slot="dropdown-menu-search"] > input, [data-fnos-model-search], [data-fnos-portal-model-search]')) {
       const matched = browserHost() && linkedModelMenu(input);
-      if (matched && !input.hasAttribute('data-fnos-model-search')) input.setAttribute('data-fnos-model-search', '');
-      else if (!matched) input.removeAttribute('data-fnos-model-search');
+      input.toggleAttribute('data-fnos-model-search', Boolean(matched) && !portal);
+      input.toggleAttribute('data-fnos-portal-model-search', Boolean(matched) && portal);
       if (matched) menus.add(matched);
     }
-    for (const menu of document.querySelectorAll('[data-fnos-model-menu]')) {
-      if (!menus.has(menu)) menu.removeAttribute('data-fnos-model-menu');
+    for (const menu of document.querySelectorAll('[data-fnos-model-menu], [data-fnos-portal-model-menu]')) {
+      if (menus.has(menu)) continue;
+      menu.removeAttribute('data-fnos-model-menu');
+      menu.removeAttribute('data-fnos-portal-model-menu');
     }
-    for (const menu of menus) if (!menu.hasAttribute('data-fnos-model-menu')) menu.setAttribute('data-fnos-model-menu', '');
+    for (const menu of menus) {
+      menu.toggleAttribute('data-fnos-model-menu', !portal);
+      menu.toggleAttribute('data-fnos-portal-model-menu', portal);
+    }
     // 长按模型行弹出的二级菜单是独立 portal，按 aria-labelledby 找回所属模型菜单一起放大。
     for (const sub of document.querySelectorAll('[data-slot="dropdown-menu-sub-content"][role="menu"]')) {
       const trigger = document.getElementById(sub.getAttribute('aria-labelledby') || '');
-      const owned = browserHost() && !!trigger?.closest('[data-fnos-model-menu], [data-fnos-model-submenu]');
-      if (owned && !sub.hasAttribute('data-fnos-model-submenu')) sub.setAttribute('data-fnos-model-submenu', '');
-      else if (!owned) sub.removeAttribute('data-fnos-model-submenu');
+      const owned = browserHost() && !!trigger?.closest(MODEL_OWNERS);
+      sub.toggleAttribute('data-fnos-model-submenu', owned && !portal);
+      sub.toggleAttribute('data-fnos-portal-model-submenu', owned && portal);
     }
     for (const button of document.querySelectorAll('[data-fnos-model-close]')) {
       if (!button.parentElement?.querySelector(':scope > input[data-fnos-model-search]')) button.remove();
@@ -309,8 +394,10 @@
   /* ---- 修补 6：v0.23.1 composer「+」附件菜单（context-menu.tsx）----
      trigger 是 composer-root 内带 codicon-add 的 ghost 按钮，Radix 给它写 aria-controls 指向菜单 id。
      关联后手机上放大约两成，并与模型菜单共用 touchend 单次点按。 */
-  const ATTACH_TRIGGER = '[data-slot="composer-root"] button[aria-haspopup="menu"][aria-controls]:has(> i.codicon-add)';
+  // 新外观的「+」是 svg.codicon-add；它的菜单上游已按触屏排版，只接单次点按，不套放大样式。
+  const ATTACH_TRIGGER = '[data-slot="composer-root"] button[aria-haspopup="menu"][aria-controls]:has(> :is(i, svg).codicon-add)';
   function syncAttachMenus() {
+    const portal = portalShell();
     const menus = new Set();
     if (browserHost()) {
       for (const trigger of document.querySelectorAll(ATTACH_TRIGGER)) {
@@ -318,24 +405,31 @@
         if (menu?.matches('[data-slot="dropdown-menu-content"][role="menu"]')) menus.add(menu);
       }
     }
-    for (const menu of document.querySelectorAll('[data-fnos-attach-menu]')) {
-      if (!menus.has(menu)) menu.removeAttribute('data-fnos-attach-menu');
+    for (const menu of document.querySelectorAll('[data-fnos-attach-menu], [data-fnos-portal-attach-menu]')) {
+      if (menus.has(menu)) continue;
+      menu.removeAttribute('data-fnos-attach-menu');
+      menu.removeAttribute('data-fnos-portal-attach-menu');
     }
-    for (const menu of menus) if (!menu.hasAttribute('data-fnos-attach-menu')) menu.setAttribute('data-fnos-attach-menu', '');
+    for (const menu of menus) {
+      menu.toggleAttribute('data-fnos-attach-menu', !portal);
+      menu.toggleAttribute('data-fnos-portal-attach-menu', portal);
+    }
   }
   narrowQuery?.addEventListener?.('change', syncModelPills);
   new MutationObserver(syncModelPills).observe(document.documentElement, {
     subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['data-hermes-desktop-host', 'data-slot', 'data-tour', 'aria-label', 'aria-controls', 'aria-labelledby', 'id'],
+    attributeFilter: ['data-hermes-desktop-host', 'data-shell', 'data-slot', 'data-tour', 'aria-label', 'aria-controls', 'aria-labelledby', 'id'],
   });
   syncModelPills();
   // iPhone Safari 会丢掉模型菜单里单次点按的合成 click（长按仍可用），上游只给对话输入框补了 touchend 聚焦。
   // 菜单内的短点按改在 touchend 里直接激活，并取消浏览器随后的合成鼠标事件，安卓上不会重复触发。
-  const MODEL_MENUS = '[data-fnos-model-menu], [data-fnos-model-submenu], [data-fnos-attach-menu]';
+  const MODEL_MENUS = MODEL_OWNERS + ', [data-fnos-attach-menu], [data-fnos-portal-attach-menu]';
   // 编辑模型弹窗的行是原生 label + Radix Switch，点按本身正常，只需要同样挡住长按弹出的外层菜单。
   const MODEL_SURFACES = MODEL_MENUS + ', [data-fnos-model-dialog]';
   // v0.23.1 SubTrigger 末尾是 i；不能 click 行（会选模型并关闭），复用 Radix 的方向键打开路径。
-  const MODEL_ARROW = ':is([data-fnos-model-menu], [data-fnos-model-submenu]) [data-slot="dropdown-menu-sub-trigger"][role="menuitem"] > i.codicon-chevron-right:last-child';
+  // 新外观行尾是 svg[data-pixel-icon="chevron-right"]，上游给菜单里的 svg 设了 pointer-events: none，由 patch.css 放开并留出热区。
+  const MODEL_ARROW = ':is([data-fnos-model-menu], [data-fnos-model-submenu]) [data-slot="dropdown-menu-sub-trigger"][role="menuitem"] > i.codicon-chevron-right:last-child, ' +
+    ':is([data-fnos-portal-model-menu], [data-fnos-portal-model-submenu]) [data-slot="dropdown-menu-sub-trigger"][role="menuitem"] > svg[data-pixel-icon="chevron-right"]:last-child';
   const modelMenuArrow = target => touchLayout() && narrowQuery?.matches ? target?.closest(MODEL_ARROW) : null;
   function openModelSubmenu(arrow) {
     const trigger = arrow.parentElement;
@@ -399,8 +493,8 @@
     if (input) { input.focus(); return; }
     control.click();
     // 「添加自定义模型」把搜索框换成模型 ID 输入。iOS 只在手势内 focus() 才弹键盘，上游 setTimeout 里的聚焦不算。
-    if (control.matches('[role="menuitem"]') && control.querySelector('.codicon-add')) {
-      menu.querySelector('input[data-fnos-model-search]')?.focus();
+    if (control.matches('[role="menuitem"]') && control.querySelector('.codicon-add, :scope > svg[data-pixel-icon="plus"]')) {
+      menu.querySelector('input[data-fnos-model-search], input[data-fnos-portal-model-search]')?.focus();
     }
   }, { capture: true, passive: false });
   // 安卓长按菜单行会触发 contextmenu，上游在 window 捕获阶段据此弹出桌面尺寸的应用菜单。
@@ -565,6 +659,112 @@
       console.warn(TAG + ' right pane toggle had no visible effect', info);
       toast('右侧栏暂未展开，请检查工作目录或布局设置。');
     }, 450);
+  }, true);
+
+  /* ---- 修补 8：手机窄屏下点「新建会话」后收起会话侧栏浮层 ----
+     上游 v0.23.5：sidebar/index.tsx 的「新建会话」行只开新草稿并聚焦输入框。窄屏侧栏是
+     narrow-overlays.tsx 的浮层（[data-narrow-overlay="<pane id>"]，宽 min(侧栏宽, 85vw)），只在
+     Escape、点浮层外、收到 hermes:pane-toggle-reveal 的 close 时收起，所以它继续盖住输入框。
+     处理：这一行的点击走完上游处理后，用浮层自己的 pane id 派发上游的 close 事件，由上游收起。
+     按行内标签的 data-tour="sidebar-nav-new-session" 识别，不按文字。监听挂在冒泡阶段：
+     拖动结束时上游在 window 捕获阶段吞掉的那次点击到不了这里。 */
+  const PANE_REVEAL_EVENT = 'hermes:pane-toggle-reveal';
+  const SIDEBAR_ROW = '[data-tour="sessions-sidebar"] [data-sidebar="menu-button"]';
+  const NEW_SESSION_LABEL = '[data-tour="sidebar-nav-new-session"]';
+  const NARROW_OVERLAY = '[data-narrow-overlay]';
+  // 新外观（portal shell）：会话抽屉顶部的「新建对话」在 [data-slot="new-session-split"] 里，
+  // 同组带 aria-haspopup 的是下拉触发器，不算新建。抽屉仍是 narrow-overlays 的浮层，收起方式不变。
+  const PORTAL_NEW_SESSION = NARROW_OVERLAY + ' [data-slot="new-session-split"] button:not([aria-haspopup])';
+
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented || !browserHost() || !(narrowQuery && narrowQuery.matches)) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target && target.closest(SIDEBAR_ROW);
+    if (row && row.querySelector(NEW_SESSION_LABEL)) {
+      if (!row.closest(NARROW_OVERLAY + ', [data-pane-overlay]')) return;
+    } else if (!(portalShell() && target && target.closest(PORTAL_NEW_SESSION))) return;
+    const overlay = document.querySelector(NARROW_OVERLAY);
+    const id = overlay && overlay.getAttribute('data-narrow-overlay');
+    if (!id) return;
+    window.dispatchEvent(new CustomEvent(PANE_REVEAL_EVENT, { detail: { id, mode: 'close' } }));
+  });
+
+  /* ---- 修补 9：新外观窄屏下，工作区菜单的「新建项目 / 重命名 / 添加文件夹」点了没反应 ----
+     上游 main a789234：composer/workspace-controls.tsx 这三项只写 $projectDialog 状态，而 <ProjectDialog />
+     挂在会话侧栏里（sidebar/portal/portal-sidebar.tsx）。窄屏侧栏收起时整个卸载，对话框要等下次打开侧栏才弹出。
+     处理：点这三项时侧栏不在，就用上游事件打开会话抽屉让对话框挂载；对话框关掉后再把抽屉收回去。
+     按结构识别：菜单归输入框的工作区按钮所有（aria-labelledby），三项都带图标且位于 plus 图标那一项及其后。
+     前面的项目切换项、「更改工作目录」和后面不带图标的「复制路径」等不受影响。 */
+  const PROJECT_PILL = '[data-slot="composer-root"] button[data-testid="composer-project-pill"]';
+  const SESSIONS_SIDEBAR = '[data-slot="sidebar"][data-tour="sessions-sidebar"]';
+  const DIALOG_CONTENT = '[data-slot="dialog-content"]';
+  let projectDialogPending = false;
+
+  function revealProjectDialog() {
+    if (projectDialogPending) return;
+    projectDialogPending = true;
+    const reveal = mode => window.dispatchEvent(new CustomEvent(PANE_REVEAL_EVENT, { detail: { id: 'sessions', mode } }));
+    let shown = false;
+    let settle = 0;
+    let giveUp = 0;
+    const finish = () => {
+      watcher.disconnect();
+      clearTimeout(giveUp);
+      projectDialogPending = false;
+      reveal('close');
+    };
+    // 「添加文件夹」会从项目对话框换到文件夹选择框，中间有一瞬没有对话框，所以等 300ms 仍然没有才算关掉。
+    const watcher = new MutationObserver(() => {
+      if (document.querySelector(DIALOG_CONTENT)) {
+        shown = true;
+        clearTimeout(settle);
+        settle = 0;
+        return;
+      }
+      if (!shown || settle) return;
+      settle = setTimeout(() => {
+        settle = 0;
+        if (!document.querySelector(DIALOG_CONTENT)) finish();
+      }, 300);
+    });
+    watcher.observe(document.body, { subtree: true, childList: true });
+    giveUp = setTimeout(() => { if (!shown) finish(); }, 3000);
+    reveal('open');
+  }
+
+  document.addEventListener('click', event => {
+    if (!browserHost() || !portalShell() || !(narrowQuery && narrowQuery.matches)) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const item = target && target.closest('[data-slot="dropdown-menu-item"][role="menuitem"]');
+    const menu = item && item.closest('[data-slot="dropdown-menu-content"][role="menu"]');
+    if (!menu || item.hasAttribute('data-disabled')) return;
+    const owner = document.getElementById(menu.getAttribute('aria-labelledby') || '');
+    if (!owner || !owner.matches(PROJECT_PILL)) return;
+    if (!item.querySelector(':scope > svg')) return;
+    const plus = menu.querySelector('[role="menuitem"] > svg[data-pixel-icon="plus"]');
+    const create = plus && plus.parentElement;
+    if (!create) return;
+    if (item !== create && !(create.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+    if (document.querySelector(SESSIONS_SIDEBAR)) return;
+    // 捕获阶段先于上游处理；等上游的 onSelect 写完状态再打开抽屉。
+    setTimeout(revealProjectDialog, 0);
+  }, true);
+
+  /* ---- 修补 10：新外观触屏下，文件栏里点文件打不开预览 ----
+     上游 main a789234：right-sidebar/files/tree.tsx 的文件行单击只选中，双击（onDoubleClick）才调 onPreviewFile，
+     触屏上没有可靠的双击。处理：单击文件行，等上游选中完，给这一行补一次 dblclick，由上游自己打开预览。
+     文件夹行带 aria-expanded，单击本来就是展开或收起，不动；正在改名的行里有输入框，也不动。
+     审阅栏的文件树（review/file-tree.tsx）单击就能打开差异，不在 files-pane 里，不受影响。 */
+  const FILE_TREE_ROW = '[data-slot="files-pane"] [data-slot="tree-row"]:not([aria-expanded])';
+
+  document.addEventListener('click', event => {
+    if (!portalShell() || !touchLayout() || event.shiftKey || event.detail > 1) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target && target.closest(FILE_TREE_ROW);
+    if (!row || row.querySelector('input')) return;
+    setTimeout(() => {
+      if (row.isConnected) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+    }, 0);
   }, true);
 
   /* ---- 修补 3：WebApp 不提供应用本体卸载导航（上游 v0.23.1） ----
@@ -764,6 +964,70 @@
       'aria-controls', 'aria-labelledby', 'aria-disabled', 'id', 'data-overlay-surface', 'data-glass-raised'],
   });
   syncUninstallNavigation();
+
+  /* ---- 修补 12：智能体「屏幕」页的「安装到主机」（上游 main 2026-12 screen-install.tsx）----
+     按钮会让网关在主机上用 sudo 装系统软件包。patch.css 已把它收起，这里再拦程序性点击和键盘触发。
+     按结构定位（安装命令 <code> 后紧跟的按钮），不按显示文字匹配。 */
+  const SCREEN_INSTALL_BUTTON = '.min-h-48.place-items-center > .max-w-lg > code.select-text.break-all + button';
+  function blockScreenInstall(event) {
+    if (!browserHost()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || !target.closest(SCREEN_INSTALL_BUTTON)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  document.addEventListener('click', blockScreenInstall, true);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') blockScreenInstall(event);
+  }, true);
+
+  /* ---- 修补 13：触屏下对话输入框「有焦点但没弹键盘」时，单击点不进去 ----
+     上游 v0.23.6 / main 2026-12：模型、推理强度等菜单关闭后派发 hermes:release-typing-focus，
+     use-keybinds.ts 在下一帧把焦点还给对话输入框。这次聚焦不在手势内，iOS 不弹键盘，
+     但 document.activeElement 已经是输入框；之后 touch-text-entry.ts 的 onTouchEnd 见「已聚焦」直接返回，
+     iOS 又会丢掉这次单击的合成 click，于是要双击或先点别处才进得去。
+     处理：记下输入框的焦点是不是在手势内拿到的。不是的话，短点按落在它上面时先让它失焦，
+     上游随后在同一次 touchend 里重新聚焦并按落点放光标。键盘本来就开着的正常打字不受影响。 */
+  const RICH_INPUT = '[data-slot="composer-rich-input"]';
+  let gestureEvent = null;
+  let typingEditor = null;
+  let editorTap = null;
+  let revivedEditor = null;
+  // 事件派发结束后 eventPhase 回到 0，据此判断聚焦是否发生在这次手势的处理过程中。
+  for (const type of ['touchend', 'mousedown', 'mouseup', 'click', 'keydown']) {
+    window.addEventListener(type, event => { if (event.isTrusted) gestureEvent = event; }, true);
+  }
+  document.addEventListener('focusin', event => {
+    if (!(event.target instanceof Element) || !event.target.matches(RICH_INPUT)) return;
+    typingEditor = gestureEvent && gestureEvent.eventPhase !== 0 ? event.target : null;
+  }, true);
+  document.addEventListener('focusout', event => { if (event.target === typingEditor) typingEditor = null; }, true);
+  document.addEventListener('touchstart', event => {
+    const touch = event.touches.length === 1 ? event.touches[0] : null;
+    const editor = touch && touchLayout() && event.target instanceof Element ? event.target.closest(RICH_INPUT) : null;
+    editorTap = editor ? { at: event.timeStamp, x: touch.clientX, y: touch.clientY, editor } : null;
+  }, { capture: true, passive: true });
+  document.addEventListener('touchmove', event => {
+    const touch = event.touches.length === 1 ? event.touches[0] : null;
+    if (editorTap && (!touch || tapMoved(editorTap, touch))) editorTap = null;
+  }, { capture: true, passive: true });
+  document.addEventListener('touchcancel', () => { editorTap = null; }, true);
+  document.addEventListener('touchend', event => {
+    const began = editorTap;
+    editorTap = null;
+    const touch = event.changedTouches[0];
+    if (!began || !touch || event.touches.length || tapMoved(began, touch) || event.timeStamp - began.at > 500) return;
+    const editor = began.editor;
+    if (document.activeElement !== editor || typingEditor === editor || editor.getAttribute('contenteditable') === 'false') return;
+    revivedEditor = editor;
+    editor.blur();
+  }, true);
+  // 上游这次没有接手重新聚焦时，仍在手势内把焦点放回去，不让输入框停在失焦状态。
+  window.addEventListener('touchend', () => {
+    const editor = revivedEditor;
+    revivedEditor = null;
+    if (editor && editor.isConnected && document.activeElement !== editor) editor.focus();
+  });
 
   // v0.23.0 根错误页由 React 管理。恢复出口仅挂在 body，不按翻译文本匹配。
   const RECOVERY_ATTR = 'data-fnos-crash-recovery';

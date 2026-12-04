@@ -2334,7 +2334,7 @@
   // 内核维护期间服务端对所有接口返回同一条提示：日志只记一条，并停用依赖内核的页面入口。
   var KERNEL_MAINTENANCE_TEXT = '内核维护中，请在更新页面查看进度';
   var _maintenanceSources = new Set(), _maintenanceLogged = false;
-  // 备份、恢复、重建期间服务端同样拦下其余接口：只停用会动网关的操作，不锁导航。
+  // 恢复、重建期间服务端同样拦下其余接口：只停用会动网关的操作，不锁导航。普通备份不拦。
   var BACKUP_MAINTENANCE_TEXT = '备份恢复任务尚未结束，请在备份页面查看进度或处理暂停';
   var _backupGateSources = new Set(), _backupGateLogged = false;
   function kernelMaintenance(){ return _maintenanceSources.size > 0 || !!kernelRunning(); }
@@ -2381,6 +2381,9 @@
       }
       syncMaintenanceNav();
       return;
+    }
+    if(_backupGateSources.size && !text && ['gateway:status', 'webapp:status', 'dashboard:status'].includes(label)){
+      _backupGateSources.clear(); syncMaintenanceNav();
     }
     // 维护闸门对所有接口同时生效：任一来源不再返回维护提示，即说明维护已结束。
     if(_maintenanceSources.has(label) || _backupGateSources.has(label)){
@@ -2434,7 +2437,7 @@
     var now = Date.now();
     return (!!gatewayHold.downSince && !gatewayKernelMissing() && now - gatewayHold.downSince < GATEWAY_HOLD_LIMIT_MS) || now < gatewayHold.expectUntil;
   }
-  // 同一时间只让一个任务操作网关：内核构建/升级、备份/恢复/重建、服务启停与重启互相排斥。
+  // 同一时间只让一个任务操作网关：内核构建/升级、恢复/重建、服务启停与重启互相排斥。
   function gatewayHoldCause(){
     if(kernelMaintenance()) return 'kernel';
     if(backupMaintenance()) return 'backup';
@@ -2779,7 +2782,8 @@
     setText(pill, pending === 'save' ? '保存中' : !d ? (pending ? '读取中' : '状态未读取') : waiting ? '等待地址' : d.enabled ? '已开启' : '已关闭');
     if(d && d.enabled && !waiting && pending !== 'save') setAttr(pill, 'data-tone', 'ok');
     else pill.removeAttribute('data-tone');
-    setText('webappExternalNote', webappExternalNote(d, on, host));
+    var portChange = d && on && d.enabled && d.port_change;
+    setText('webappExternalNote', webappExternalNote(d, on, host) + (portChange ? ' 原端口 ' + portChange.from + ' 被占用，已切换到 ' + portChange.to + '，请使用上方新地址。' : ''));
     var feedback = document.getElementById('webappExternalFeedback');
     setText(feedback, webappExternal.feedback || (on && !d.enabled ? '保存后开放 WebApp，网关会重启一次' : ''));
     if(webappExternal.feedbackTone) setAttr(feedback, 'data-tone', webappExternal.feedbackTone);
@@ -2807,7 +2811,9 @@
       public_url: typeof d.public_url === 'string' ? d.public_url : '',
       host: typeof d.host === 'string' && d.host ? d.host : EXTERNAL_ALL_HOSTS,
       addresses: addresses, host_available: d.host_available !== false, host_supported: d.host_supported !== false,
-      port: Number.isInteger(d.port) && d.port > 0 && d.port <= 65535 ? d.port : 9120
+      port: Number.isInteger(d.port) && d.port > 0 && d.port <= 65535 ? d.port : 9120,
+      port_change: d.port_change && Number.isInteger(d.port_change.from) && d.port_change.from > 0 && d.port_change.from <= 65535 &&
+        d.port_change.to === d.port && d.port_change.from !== d.port ? { from: d.port_change.from, to: d.port } : null
     };
     // 用户正在编辑时，后台读取不覆盖已输入的内容。
     webappExternalHosts(webappExternal.data, webappExternal.dirty ? webappExternalForm().host : webappExternal.data.host);
@@ -4514,7 +4520,7 @@
 
   // ─── 备份与恢复 UI（仅使用 /api/backup 契约）───
   var backupView = { active: false, status: null, job: null, files: [], selected: '', listed: false,
-    renderedFiles: null, readRequest: null, postRequest: null, sending: '', awaiting: null, uncertain: false,
+    renderedFiles: null, readRequest: null, postRequest: null, sending: '', awaiting: null, awaitingHot: false, uncertain: false,
     timer: null, statusError: '', listError: '', actionError: '', choice: null,
     detail: null, detailRequest: null, detailError: '', editing: false, deleteSelection: new Map(),
     deleteRun: null, deleteResult: '', listStale: false };
@@ -4591,11 +4597,17 @@
   }
   // 本页自己的备份、恢复、重建任务在跑；锁借给内核任务时不算。
   function backupOwnRunning(){ return backupRunning() && !backupLentToKernel(); }
+  // 普通备份不停服务，不占用网关；恢复、重建和待核查的暂停才占用。
+  function backupHot(){
+    var s = backupView.status;
+    return !!s && s.hotBackup === true && !backupRecoveryRequired();
+  }
   // 备份任务占用网关：只看本页当前读到的状态；离开本页后由其他接口的 503 提示接替。
   function backupHoldsGateway(){
     if(!backupView.active) return false;
-    if(backupView.sending || backupView.awaiting) return true;
-    return (backupRunning() || backupRecoveryRequired()) && !backupLentToKernel();
+    if(backupView.sending) return backupView.sending !== 'backup';
+    if(backupView.awaiting) return !backupView.awaitingHot;
+    return (backupRunning() || backupRecoveryRequired()) && !backupLentToKernel() && !backupHot();
   }
   function backupHeldByKernel(){ return backupLentToKernel() || gatewayHoldCause() === 'kernel'; }
   // 别的任务正在操作网关时本页只能查看；返回占用原因，没有则为空。
@@ -4605,7 +4617,7 @@
   // 锁借给内核任务期间后台每 2 秒读一次状态，这种读取不打断查看。
   function backupReadBlocks(){
     var read = backupView.readRequest;
-    return !!read && (read.manual || !backupLentToKernel());
+    return !!read && (read.manual || (!backupLentToKernel() && !backupHot()));
   }
   function renderBackupHold(){ if(backupView.active) renderBackup(); }
   function backupCan(kind){
@@ -4640,7 +4652,7 @@
   function backupCanReadDetail(){
     return backupView.active && !document.hidden && backupView.status && backupView.status.storage.available &&
       !backupReadBlocks() && !backupView.sending && !backupView.statusError && !backupView.listError &&
-      !backupView.awaiting && !backupView.uncertain && !backupOwnRunning() && backupView.listed &&
+      !backupView.awaiting && !backupView.uncertain && (!backupOwnRunning() || backupHot()) && backupView.listed &&
       backupView.files.some(function(file){ return file.name === backupView.selected; });
   }
   function backupDetailReady(){
@@ -4926,7 +4938,7 @@
       });
       backupView.renderedFiles = backupView.files;
     }
-    var locked = !!(backupView.sending || backupReadBlocks() || backupOwnRunning() || backupView.statusError || backupView.awaiting || backupView.uncertain || backupRecoveryRequired() || backupView.listError);
+    var locked = !!(backupView.sending || backupReadBlocks() || (backupOwnRunning() && !backupHot()) || backupView.statusError || backupView.awaiting || backupView.uncertain || backupRecoveryRequired() || backupView.listError);
     box.setAttribute('role', backupView.editing ? 'group' : 'radiogroup');
     box.setAttribute('aria-label', backupView.editing ? '选择要删除的备份' : '选择备份');
     box.querySelectorAll('input[type=radio]').forEach(function(input){
@@ -4985,6 +4997,7 @@
     var heldBy = backupHeldBy(), byKernel = backupHeldByKernel();
     backupEl('backupGate').textContent = recovery ? '维护暂停：请先检查输出和数据，再确认解除暂停。' :
       byKernel ? maintenanceLabel() + '，完成后可备份、恢复或删除。' :
+      backupHot() ? '正在备份，Gateway 和其他服务照常运行；完成前不能再备份、恢复或删除。' :
       backupRunning() ? '后台任务忙，暂时不能备份、恢复或删除。' : !s ? '' : !s.storage.available ? '共享目录不可用，请检查后刷新。' :
       !s.runtime.sourceReady || !s.runtime.runtimeReady ? '仍可备份、查看和编辑删除；恢复需要健康运行环境。' : '';
     backupEl('backupDeleteResult').textContent = backupView.deleteResult;
@@ -5052,7 +5065,7 @@
     var previous = backupView.status;
     var gateChanged = !previous || backupStorageIdentity(previous) !== backupStorageIdentity(data) ||
       previous.storage.available !== data.storage.available || previous.busy !== data.busy ||
-      previous.recoveryRequired !== data.recoveryRequired ||
+      previous.recoveryRequired !== data.recoveryRequired || previous.hotBackup !== data.hotBackup ||
       previous.runtime.sourceReady !== data.runtime.sourceReady || previous.runtime.runtimeReady !== data.runtime.runtimeReady ||
       previous.runtime.sourcePath !== data.runtime.sourcePath || previous.runtime.version !== data.runtime.version ||
       JSON.stringify(previous.job && [previous.job.id, previous.job.state, previous.job.recoveryRequired]) !==
@@ -5063,6 +5076,9 @@
           data.recoveryRequired || data.job && (data.job.state === 'running' || data.job.recoveryRequired)) clearBackupDeleteSelection();
     }
     backupView.status = data;
+    if(!backupRecoveryRequired() && (backupHot() || !backupRunning())){
+      _backupGateSources.clear(); _backupGateLogged = false;
+    }
     // 无任务快照不清除已显示的终态结果，断线也不会覆盖输出。
     if(data.job) backupView.job = data.job;
     backupView.awaiting = null;
@@ -5189,7 +5205,7 @@
       var data = await backupApiFetch('/api/backup/' + (kind === 'backup' ? 'create' : kind), 'POST', body, request.controller.signal);
       if(kind !== 'acknowledge'){
         if(typeof data.id !== 'string' || !data.id) throw new Error('任务受理响应无效');
-        backupView.awaiting = data.id;
+        backupView.awaiting = data.id; backupView.awaitingHot = kind === 'backup';
       }
       accepted = true;
       // 在后续 GET 确认前，不能使用提交前的空闲快照解锁。

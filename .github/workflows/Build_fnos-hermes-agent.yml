@@ -10,7 +10,7 @@ on:
       version:
         description: '应用版本：内核版本-序号，可带 -B 或 -C；默认填写当前版本'
         required: false
-        default: '0.23.6-10'
+        default: '0.23.6-14'
         type: string
 
 permissions:

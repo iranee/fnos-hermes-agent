@@ -1,5 +1,5 @@
 /* fnOS 面板注入内置 Hermes WebApp 的界面补丁（由 webapp-proxy 注入，不改动 hermes-src）。
-   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：31。
+   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：33。
    上游 main（2026-12）有两套外观：新外观在 <html> 上写 data-shell="portal"，经典外观没有。
    文件前面的规则服务经典外观，新外观的规则集中在文件末尾。 */
 
@@ -925,6 +925,14 @@ html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
    卡片的「拒绝 / 运行」正好被输入框盖住点不到。给审批卡片留出输入框高度的滚动留白，两套外观通用。 */
 html[data-hermes-desktop-host="browser"] [data-approval-stack] {
   scroll-margin-bottom: calc(var(--composer-measured-height, 0px) + 1rem);
+}
+
+/* ---- 修补 14：窄窗口下鼠标移到内容区左边缘，会话侧栏自己滑出来 ----
+   上游 narrow-overlays.tsx 的 EdgeStrips（v0.23.6 与 main a789234 写法相同）在内容区左边缘放一条 6px 宽的
+   感应条，鼠标一进去就滑出会话侧栏，路过也会碰到。感应条只有 onMouseEnter 这一个用途，让它不接收指针即可；
+   侧栏仍由导航的「对话」、标题栏按钮和快捷键打开，两套外观通用。右边缘的感应条不动。 */
+html[data-hermes-desktop-host="browser"] [data-slot="layout-tree"] div.absolute.inset-y-0.z-30.w-1\.5.left-0:empty {
+  pointer-events: none;
 }
 
 /* ==== 新外观（portal shell，上游 main a789234）==== */

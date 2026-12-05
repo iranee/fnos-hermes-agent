@@ -6,7 +6,7 @@
   'use strict';
   if (window.__fnosWebappPatch) return;
 
-  const VERSION = '32';
+  const VERSION = '33';
   const TAG = '[fnos-webapp-patch]';
   const touchQuery = window.matchMedia ? window.matchMedia('(hover: none), (pointer: coarse)') : null;
   const narrowQuery = window.matchMedia ? window.matchMedia('(max-width: 639.98px)') : null;

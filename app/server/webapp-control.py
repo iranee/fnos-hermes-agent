@@ -337,12 +337,18 @@ def sign_in_password_matches(password, stored):
     return secrets.compare_digest(actual, derived)
 
 
+def config_block(document, key):
+    # 只写键名不写值时 YAML 解析为 None，上游按未配置读取，这里同样对待。
+    value = document.get(key)
+    return {} if value is None else value
+
+
 def external_settings(home):
     from hermes_cli.config import require_readable_config_before_write
 
     try:
         config = require_readable_config_before_write(home / "config.yaml")
-        webapp = config.get("webapp", {})
+        webapp = config_block(config, "webapp")
         if not isinstance(webapp, dict):
             raise ValueError("webapp configuration must be a mapping")
         basic = basic_auth_block(config)
@@ -382,7 +388,7 @@ def configure_external(home, payload):
     path = home / "config.yaml"
     config = require_readable_config_before_write(path)
     before = copy.deepcopy(config)
-    webapp = config.get("webapp", {})
+    webapp = config_block(config, "webapp")
     if not isinstance(webapp, dict):
         raise ValueError("webapp configuration must be a mapping")
     webapp = dict(webapp)
@@ -593,9 +599,9 @@ def default_config_snapshot(home, *, readonly=False):
     # Never modify the official read-only cache or materialize its defaults/overlay.
     documents = copy.deepcopy((config, managed, effective))
     for document in documents:
-        if not isinstance(document, dict) or not isinstance(document.get("webapp", {}), dict):
+        if not isinstance(document, dict) or not isinstance(config_block(document, "webapp"), dict):
             raise ControlError("WebApp configuration must be a mapping; file preserved", 409)
-        block = document.get("webapp", {})
+        block = config_block(document, "webapp")
         if "enabled" in block and type(block["enabled"]) is not bool:
             raise ControlError("webapp.enabled must be boolean; file preserved", 409)
     return documents, (raw, directory, managed_raw)
@@ -609,23 +615,23 @@ def valid_port(value, name):
 
 def api_config_layers(document):
     # Resolve just this adapter: no plugin discovery, credentials bridge or environment writes.
-    def mapping(parent, key):
-        value = parent.get(key, {})
+    def mapping(value):
         if not isinstance(value, dict):
             raise ControlError("API listener configuration must be a mapping; file preserved", 409)
         return value
 
     def layer(section):
-        platforms = mapping(section, "platforms")
+        platforms = mapping(config_block(section, "platforms"))
         result = {"platforms": {}}
         for parent, target in ((platforms, result["platforms"]), (section, result)):
-            if "api_server" in parent:
-                block = mapping(parent, "api_server")
-                mapping(block, "extra")
+            # 上游合并时跳过空的 api_server；extra 为空值会让它放弃整份 config.yaml，所以仍然拦下。
+            if parent.get("api_server") is not None:
+                block = mapping(parent["api_server"])
+                mapping(block.get("extra", {}))
                 target["api_server"] = copy.deepcopy(block)
         return result
 
-    return layer(document), layer(mapping(document, "gateway"))
+    return layer(document), layer(mapping(config_block(document, "gateway")))
 
 
 def listener_snapshot(home):
@@ -692,9 +698,9 @@ def listener_settings(home):
 def require_unaliased_listener_config(config):
     # The upstream round-trip writer updates aliases in place. It cannot change an
     # aliased listener mapping independently without also editing another setting.
-    platforms = config.get("platforms", {})
-    api = platforms.get("api_server", {})
-    targets = {id(value) for value in (config, platforms, api, api.get("extra", {}), config.get("webapp", {}))}
+    platforms = config_block(config, "platforms")
+    api = config_block(platforms, "api_server")
+    targets = {id(value) for value in (config, platforms, api, api.get("extra", {}), config_block(config, "webapp"))}
     seen = set()
 
     def visit(value):
@@ -736,14 +742,14 @@ def configure_ports(home, payload):
         before = resolved_listener_settings(home, effective, managed, legacy)
         require_unaliased_listener_config(config)
         updated = copy.deepcopy(config)
-        platforms = dict(updated.get("platforms", {}))
-        api = dict(platforms.get("api_server", {}))
+        platforms = dict(config_block(updated, "platforms"))
+        api = dict(config_block(platforms, "api_server"))
         api["port"] = ports["gateway"]
         if "port" in api.get("extra", {}):
             api["extra"] = {**api["extra"], "port": ports["gateway"]}
         platforms["api_server"] = api
         updated["platforms"] = platforms
-        updated["webapp"] = {**updated.get("webapp", {}), "port": ports["webapp"]}
+        updated["webapp"] = {**config_block(updated, "webapp"), "port": ports["webapp"]}
         expected = copy.deepcopy(before)
         for name, port in ports.items():
             expected[name]["port"] = port
@@ -858,10 +864,10 @@ def configure_default(home):
     config, managed, effective = documents
     # DEFAULT_CONFIG itself contains enabled:false/public_url:""; only authored
     # user/managed keys express an existing choice, not those schema defaults.
-    blocks = [document.get("webapp", {}) for document in (config, managed)]
+    blocks = [config_block(document, "webapp") for document in (config, managed)]
     if any("enabled" in block for block in blocks):
-        return {"changed": False, **external_bind(effective.get("webapp", {}).get("host"))}
-    address = effective.get("webapp", {})
+        return {"changed": False, **external_bind(config_block(effective, "webapp").get("host"))}
+    address = config_block(effective, "webapp")
     if (address.get("host", "127.0.0.1") != "127.0.0.1"
             or configured_port(address.get("port", 9120)) is None
             or any("public_url" in block for block in blocks)
@@ -872,7 +878,7 @@ def configure_default(home):
     if default_config_snapshot(home) != snapshot:
         raise ControlError("Configuration changed before default WebApp setup; retry after edits finish", 409)
     require_stopped()
-    updated = dict(config.get("webapp", {}))
+    updated = dict(config_block(config, "webapp"))
     updated["enabled"] = True
     for key, value in (("host", "127.0.0.1"), ("port", 9120)):
         if key not in address:
@@ -949,7 +955,7 @@ def execute(home, action, payload):
             raise ValueError("enabled must be boolean")
         path = home / "config.yaml"
         config = require_readable_config_before_write(path)
-        previous = config.get("webapp", {})
+        previous = config_block(config, "webapp")
         if not isinstance(previous, dict):
             raise ValueError("webapp configuration must be a mapping")
         updated = dict(previous)
@@ -979,7 +985,7 @@ def execute(home, action, payload):
     if action == "settings":
         try:
             config = require_readable_config_before_write(home / "config.yaml")
-            if not isinstance(config.get("webapp", {}), dict):
+            if not isinstance(config_block(config, "webapp"), dict):
                 raise ValueError("webapp configuration must be a mapping")
         except Exception as exc:
             print(str(exc), file=sys.stderr)

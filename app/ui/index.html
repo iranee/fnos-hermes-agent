@@ -182,7 +182,8 @@
     .nav-item svg{width:18px;height:18px;flex-shrink:0}
     .nav-label{font-size:13px;font-weight:500}
     .nav-item:disabled{opacity:.5;cursor:wait;background:transparent}
-    .nav-dot{position:absolute;top:9px;left:26px;width:8px;height:8px;border-radius:50%;background:var(--red);pointer-events:none}
+    /* 红点跟在文字后面：负外边距抵掉按钮的 10px 间距，只留 2px；圆心对齐文字顶边。 */
+    .nav-dot{flex-shrink:0;align-self:flex-start;width:6px;height:6px;margin:10px 0 0 -8px;border-radius:50%;background:var(--red);pointer-events:none}
     .nav-dot[hidden]{display:none}
     .service-error{color:var(--red);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
     .service-error:empty{display:none}
@@ -193,10 +194,6 @@
     .ui-notice-close{flex-shrink:0;width:44px;height:44px;margin:-8px -10px -8px 0;border:0;background:transparent;color:var(--text2);cursor:pointer;border-radius:6px}
     .ui-notice-close svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8}
     .ui-notice-close:focus-visible{outline:2px solid var(--accent)}
-    #serviceNotices{position:fixed;z-index:80;right:max(18px,env(safe-area-inset-right));bottom:18px;width:calc(100% - 36px);max-width:420px;max-height:32dvh;overflow-y:auto;pointer-events:none}
-    #serviceNotices .ui-notice{margin:0 0 8px;box-shadow:var(--shadow);pointer-events:auto}
-    #serviceNotices:empty{display:none}
-    @media(max-width:600px){#serviceNotices{right:max(14px,env(safe-area-inset-right));bottom:calc(72px + env(safe-area-inset-bottom));width:calc(100% - 28px);max-height:28dvh}}
     .sidebar-window{margin:8px;width:calc(100% - 16px);flex-shrink:0;text-decoration:none;white-space:nowrap}
     .sidebar-window:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     .proxy-test-group{display:grid;grid-template-columns:minmax(0,1fr) 96px;gap:10px;align-items:end}
@@ -743,7 +740,7 @@
       .nav-item.active{color:var(--blue)}
       .nav-item:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
       .nav-item svg{width:20px;height:20px}
-      .nav-dot{top:4px;left:calc(50% + 6px)}
+      .nav-dot{position:absolute;top:4px;left:calc(50% + 6px);width:8px;height:8px;margin:0}
       #viewSettings{overflow-wrap:anywhere}
       #viewSettings .surface-grid{grid-template-columns:1fr;gap:10px;margin-bottom:10px}
       #viewSettings .card,#viewSettings .card-body{min-width:0}
@@ -1051,7 +1048,6 @@
 
   <!-- 主内容区 -->
   <div class="main">
-    <div id="serviceNotices" aria-label="服务通知" aria-live="polite"></div>
     <!-- ═══ 概览视图 ═══ -->
     <div class="view" id="viewOverview">
       <div class="main-inner">
@@ -2009,6 +2005,7 @@
   }
 
   // 通知只拥有展示状态，关闭不更改任何操作锁、确认、任务或服务状态。
+  // 目标为 serviceNotices 的服务故障没有对应的页面元素：不显示浮动通知，只留记录供连接恢复判断，详情写日志框。
   var uiNotices = { sources: new Map(), episodes: new Map(), pending: new Map() };
   function noticeCancelPending(source){
     var pending = uiNotices.pending.get(source);
@@ -2040,8 +2037,7 @@
     if(!box) return;
     var groups = new Map();
     uiNotices.sources.forEach(function(item){
-      // 管理连接断开不弹通知：状态栏和日志已有说明，这里只保留记录供恢复时判断。
-      if(item.target !== target || item.key === 'connection:unavailable' || uiNotices.episodes.get(item.key).dismissed) return;
+      if(item.target !== target || uiNotices.episodes.get(item.key).dismissed) return;
       if(!groups.has(item.key)) groups.set(item.key, { text: item.text, level: item.level, details: new Set() });
       if(item.detail) groups.get(item.key).details.add(item.detail);
     });
@@ -2594,7 +2590,6 @@
     setText('webappToggleLabel', text);
     setText('webappPort', !s ? '--' : String(s.port || '--'));
     setText(portWebapp, !s ? '--' : String(s.port || '--'));
-    // Shared serviceNotices owns notifications; status labels remain independent.
     setSvc(cardWebapp, pidWebapp, webappKnown(s) && s.running && s.healthy && !s.error, s && s.running ? s.pid : null);
     setAttr('webappToggleLabel', 'class', 'svc-status ' + (text === '运行中' ? 'on' : error ? 'warn' : 'off'));
 

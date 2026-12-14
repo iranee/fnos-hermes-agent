@@ -4,7 +4,7 @@
 #   runtime/tui/hermes-tui-v<ver>-<commit>.tar.gz(.sha256)
 # Dashboard「对话」页通过 hermes --tui 启动它。包内预编译后 NAS 上无需 npm/联网。
 #
-# 要求: PATH 中为 Node 26（上游 package.json engines），npm 版本满足其 engines 约束。
+# 要求: PATH 中的 Node 与 .node-version 同版本，npm 版本满足上游 engines 约束。
 #       npm 下载依赖时遵守 https_proxy。
 # 用法: scripts/build-tui.sh            # 自动匹配 runtime/ 下唯一的源码包
 # =============================================================================
@@ -25,8 +25,8 @@ OUT_DIR="$RUNTIME_DIR/tui"
 OUT="$OUT_DIR/hermes-tui-$SRC_TAG.tar.gz"
 
 command -v node >/dev/null || die "PATH 中没有 node"
-NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
-[[ "$NODE_MAJOR" -ge 26 ]] || die "需要 Node >= 26（当前 $(node --version)）"
+NODE_PIN=$(<"$ROOT/.node-version")
+[[ "$(node -p 'process.versions.node')" == "$NODE_PIN" ]] || die "需要 Node $NODE_PIN（.node-version，与 GitHub 构建一致），当前 $(node --version)"
 
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT

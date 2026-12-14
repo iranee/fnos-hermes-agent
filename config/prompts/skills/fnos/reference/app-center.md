@@ -232,3 +232,14 @@ CLI 拒绝以下需要应用中心界面决策的情况：
 ./scripts/fnos-cli app start trim.alist --yes
 ./scripts/fnos-cli app uninstall trim.alist --yes
 ```
+
+## 手动包签名确认
+
+手动 FPK 安装及 `--package-type file` 的安装/更新会检查签名。只有签名通过且不要求确认时直接继续。未签名、签名无效、无法验证或缺少校验结果时，先执行 dry-run，向用户展示 `packageRisk` 的状态、原因、指纹和确认要求。用户明确接受当前包风险后，才添加 `--accept-package-risk <fingerprint>`；`--yes` 和 `--accept-license` 不代替签名风险确认。
+
+```bash
+./scripts/fnos-cli app install-fpk ./demo.fpk --dry-run --yes
+./scripts/fnos-cli app install-fpk ./demo.fpk --accept-package-risk '<fingerprint>' --yes
+```
+
+dry-run 仍会上传/解析软件包，但不启动安装。错误指纹即使在 dry-run 下也会被拒绝。缺少可用指纹时使用支持校验协议的服务端或应用中心界面。遇到 `10900` 时停止，重新 dry-run 并交由用户确认当前结果；不自动复用旧指纹。接受风险不会把未签名的包变成可信签名。

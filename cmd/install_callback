@@ -145,23 +145,20 @@ trap 'HOOK_FAILED_LINE=$LINENO' ERR
 # ---------------------------------------------------------------------------
 # 路径
 # ---------------------------------------------------------------------------
-DATA_DIR="${TRIM_PKGHOME}/data"
-VAR_DIR="${TRIM_PKGVAR}"
+. "${TRIM_APPDEST}/config/bootstrap/data-layout.sh"
+data_layout_init
+data_layout_prepare
+# helper 内部 DATA_DIR 始终指 runtime；用户资料单独使用 USER_DATA_DIR。
+DATA_DIR="$RUNTIME_DIR"
 VENV_DIR="${DATA_DIR}/venv"
 HERMES="${VENV_DIR}/bin/hermes"
 UV_BIN="${DATA_DIR}/bin"
 
-APP_DIR="${TRIM_APPDEST}"
+APP_DIR=$(cd -P -- "$TRIM_APPDEST" && pwd -P)
 PROMPTS_SRC="${APP_DIR}/config/prompts"
 
-if [[ -L "$DATA_DIR" || ( -e "$DATA_DIR" && ! -d "$DATA_DIR" ) ]]; then
-    toast_err "Existing data path is not a plain directory; preserved without changes: $DATA_DIR"
-    exit 1
-fi
-if [[ -d "$DATA_DIR" ]]; then
-    log_msg "Preserving existing user data: $DATA_DIR; only missing defaults will be added"
-fi
-export HOME="${DATA_DIR}" HERMES_HOME="${DATA_DIR}"
+export APP_DIR VAR_DIR RUNTIME_DIR USER_DATA_DIR
+export HOME="${USER_DATA_DIR}" HERMES_HOME="${USER_DATA_DIR}"
 
 # uv 缓存目录放到 DATA_DIR 下，确保和 venv 同一文件系统，hardlink 可用
 export UV_CACHE_DIR="${DATA_DIR}/.uv-cache"
@@ -346,9 +343,7 @@ PY
 # ---------------------------------------------------------------------------
 HOOK_STAGE=create-data-directories
 log_msg "Creating data directories under ${DATA_DIR} ..."
-if [[ "$FNOS_PACKAGE_MODE" == full ]]; then
-    mkdir -p "${DATA_DIR}"/{sessions,skills,workspace,logs,memories,hooks,bin,cron/output}
-fi
+# 用户子目录在装运行环境前再建；此处仅准备 layout 根。
 mkdir -p "${VAR_DIR}"
 
 # ---------------------------------------------------------------------------
@@ -384,6 +379,8 @@ callback_exit() {
 }
 trap callback_exit EXIT
 case "$FNOS_PACKAGE_MODE" in full|upgrade) ;; *) toast_err '无效应用包型'; exit 1 ;; esac
+HOOK_STAGE=ensure-node
+ensure_node
 FNOS_KEEP_KERNEL=0
 if [[ "$FNOS_PACKAGE_MODE" == upgrade || -e "$DATA_DIR/.hermes-src/active.json" || -L "$DATA_DIR/.hermes-src/active.json" ]]; then
     HOOK_STAGE=reuse-runtime
@@ -399,8 +396,7 @@ if [[ "$FNOS_PACKAGE_MODE" == upgrade || -e "$DATA_DIR/.hermes-src/active.json" 
 else
     HOOK_STAGE=ensure-uv
     ensure_uv
-    HOOK_STAGE=ensure-node
-    ensure_node
+    mkdir -p "${USER_DATA_DIR}"/{sessions,skills,workspace,logs,memories,hooks,cron/output}
     HOOK_STAGE=install-runtime
     FNOS_DEFER_PACKAGE_SELECTION=1 FNOS_RUNTIME_CALLBACK_TRANSACTION=1 install_runtime
     FNOS_RUNTIME_TRANSACTION_OWNED=1
@@ -421,30 +417,31 @@ fi
 # ---------------------------------------------------------------------------
 # 4. 部署 prompts
 # ---------------------------------------------------------------------------
+data_layout_aliases
 HOOK_STAGE=deploy-prompts
 if [[ "$FNOS_KEEP_KERNEL" != 1 && -d "${PROMPTS_SRC}" ]]; then
     # skills/ — 仅补缺失文件，保留用户修改
     if [ -d "${PROMPTS_SRC}/skills" ]; then
-        mkdir -p "${DATA_DIR}/skills"
-        cp -a -n "${PROMPTS_SRC}/skills/." "${DATA_DIR}/skills/"
+        mkdir -p "${USER_DATA_DIR}/skills"
+        cp -a -n "${PROMPTS_SRC}/skills/." "${USER_DATA_DIR}/skills/"
         log_msg "skills deployed"
     fi
 
     # SOUL.md — 不存在才复制
-    if [ -f "${PROMPTS_SRC}/SOUL.md" ] && [ ! -e "${DATA_DIR}/SOUL.md" ] && [ ! -L "${DATA_DIR}/SOUL.md" ]; then
-        cp -n -- "${PROMPTS_SRC}/SOUL.md" "${DATA_DIR}/SOUL.md"
+    if [ -f "${PROMPTS_SRC}/SOUL.md" ] && [ ! -e "${USER_DATA_DIR}/SOUL.md" ] && [ ! -L "${USER_DATA_DIR}/SOUL.md" ]; then
+        cp -n -- "${PROMPTS_SRC}/SOUL.md" "${USER_DATA_DIR}/SOUL.md"
         log_msg "SOUL.md deployed (first install)"
     fi
 
     # AGENTS.md — 不存在才复制
-    if [ -f "${PROMPTS_SRC}/AGENTS.md" ] && [ ! -e "${DATA_DIR}/AGENTS.md" ] && [ ! -L "${DATA_DIR}/AGENTS.md" ]; then
-        cp -n -- "${PROMPTS_SRC}/AGENTS.md" "${DATA_DIR}/AGENTS.md"
+    if [ -f "${PROMPTS_SRC}/AGENTS.md" ] && [ ! -e "${USER_DATA_DIR}/AGENTS.md" ] && [ ! -L "${USER_DATA_DIR}/AGENTS.md" ]; then
+        cp -n -- "${PROMPTS_SRC}/AGENTS.md" "${USER_DATA_DIR}/AGENTS.md"
         log_msg "AGENTS.md deployed (first install)"
     fi
 
     # config.yaml — 不存在才复制（使用 prompts/ 中的模板）
-    if [ -f "${PROMPTS_SRC}/config.yaml" ] && [ ! -e "${DATA_DIR}/config.yaml" ] && [ ! -L "${DATA_DIR}/config.yaml" ]; then
-        cp -n -- "${PROMPTS_SRC}/config.yaml" "${DATA_DIR}/config.yaml"
+    if [ -f "${PROMPTS_SRC}/config.yaml" ] && [ ! -e "${USER_DATA_DIR}/config.yaml" ] && [ ! -L "${USER_DATA_DIR}/config.yaml" ]; then
+        cp -n -- "${PROMPTS_SRC}/config.yaml" "${USER_DATA_DIR}/config.yaml"
         log_msg "config.yaml deployed (first install)"
     fi
 
@@ -462,7 +459,7 @@ if [ -n "${TRIM_USERNAME}" ]; then
     log_msg "APP_DIR=${APP_DIR} owner=$(stat -c '%U:%G' "${APP_DIR}" || echo 'N/A') perms=$(stat -c '%a' "${APP_DIR}" || echo 'N/A')"
     log_msg "DATA_DIR=${DATA_DIR} owner=$(stat -c '%U:%G' "${DATA_DIR}" || echo 'N/A') perms=$(stat -c '%a' "${DATA_DIR}" || echo 'N/A')"
 
-    if chown -R "${TRIM_USERNAME}:${TRIM_USERNAME}" "${APP_DIR}"; then
+    if chown -hR "${TRIM_USERNAME}:${TRIM_USERNAME}" "${APP_DIR}"; then
         log_msg "chown -R ${TRIM_USERNAME}:${TRIM_USERNAME} ${APP_DIR} → OK"
     else
         log_msg "chown -R ${TRIM_USERNAME}:${TRIM_USERNAME} ${APP_DIR} → FAILED (exit=$?)"

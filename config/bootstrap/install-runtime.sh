@@ -1,6 +1,6 @@
 #!/bin/bash
 # 安装/升级共用的运行时 helper 约定：
-#   输入：APP_DIR、DATA_DIR（= TRIM_PKGHOME/data）、VENV_DIR（= DATA_DIR/venv）、
+#   输入：APP_DIR、DATA_DIR（= TRIM_PKGVAR/runtime）、VENV_DIR（= DATA_DIR/venv）、
 #         UV（绝对路径的可执行文件）、LOG_FILE、HERMES_VERSION、HERMES_COMMIT。
 #   调用方提供 log_msg/toast_err，并负责执行 ensure_uv/ensure_node。
 #   任何校验、同步或健康检查失败都返回非零。
@@ -11,8 +11,8 @@
 #                          首次安装或换内核时解到 DATA_DIR/packaged-kernels/<提交>/src
 #   DATA_DIR/venv        真实目录，Python 3.14，核心以 editable 方式安装
 #   DATA_DIR/python      uv 托管的 CPython 3.14（在线安装版：从镜像下载）
-#   DATA_DIR/*           用户数据（config.yaml、.env、sessions、memories 等），
-#                        本 helper 绝不移动或删除。
+#   DATA_DIR/*           运行时依赖、源码、发布/回滚与缓存。
+#   USER_DATA_DIR        TRIM_PKGVAR/hermes；本 helper 不写用户资料或旧 home/data。
 #
 # 在线安装版：包内不带 Python、uv 和 wheel，安装/升级时按下面的来源联网获取。
 #   HERMES_PYPI_INDEX    依赖 wheel 的 PyPI simple 索引（默认阿里云镜像，设为空则
@@ -53,9 +53,12 @@ _runtime_no_links() {
 }
 
 _venv_python_ok() {
+    local base
     _runtime_no_links "$1/bin" && _runtime_no_links "$1/lib" &&
         _runtime_no_links "$1/pyvenv.cfg" || return 1
     [[ -d "$1" && -d "$1/bin" && -d "$1/lib" && -f "$1/pyvenv.cfg" && -x "$1/bin/python3" ]] || return 1
+    base=$(readlink -e -- "$1/bin/python3") || return 1
+    [[ "$base" == "$DATA_DIR/python/"* ]] && _runtime_no_links "$base" || return 1
     env -i PATH="$PATH" HOME="$RUNTIME_WORK/home" HERMES_HOME="$RUNTIME_WORK/home" \
         "$1/bin/python3" -I -S -c 'import sys; sys.exit(sys.version_info[:2] != (3,14))' 2>/dev/null
 }
@@ -63,23 +66,25 @@ _venv_python_ok() {
 install_runtime() (
     set -e
     : "${APP_DIR:?}" "${DATA_DIR:?}" "${VENV_DIR:?}" "${UV:?}" "${LOG_FILE:?}"
-    : "${TRIM_PKGHOME:?}" "${HERMES_VERSION:?}" "${HERMES_COMMIT:?}"
+    : "${TRIM_PKGVAR:?}" "${HERMES_VERSION:?}" "${HERMES_COMMIT:?}"
     local RUNTIME_PYTHON="" RUNTIME_WORK="" RUNTIME_LOCK="" PREVIOUS_VENV="" NEW_VENV_ATTEMPT=0 DONE=0
-    local SOURCE PAYLOAD VENV_PY PYTHON_REQUEST=3.14 candidate physical_home
+    local SOURCE PAYLOAD VENV_PY PYTHON_REQUEST=3.14 candidate physical_var
     # uv 0.13.5 为 3.14 解析出的精确版本（python-build-standalone 20261021），仅用于日志。
     local PYTHON_BUILD=3.14.9
-    if [[ "$DATA_DIR" != "$TRIM_PKGHOME/data" || "$VENV_DIR" != "$DATA_DIR/venv" ]]; then
-        log_msg 'ERROR: runtime must live in TRIM_PKGHOME/data'; exit 1
-    fi
     if [[ ! "$HERMES_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$HERMES_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
         log_msg 'ERROR: unsupported core identity'; exit 1
     fi
     # 只解析 fnOS 有意设置的根目录别名。关键路径内不允许符号链接。
     APP_DIR=$(cd -P -- "$APP_DIR" && pwd -P) || exit 1
-    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
-    DATA_DIR="$physical_home/data"
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
+    if [[ ( "$DATA_DIR" != "$TRIM_PKGVAR/runtime" && "$DATA_DIR" != "$physical_var/runtime" ) || "$VENV_DIR" != "$DATA_DIR/venv" ]]; then
+        log_msg 'ERROR: runtime must live in TRIM_PKGVAR/runtime'; exit 1
+    fi
+    [[ "$UV" != "$DATA_DIR/bin/uv" ]] || UV="$physical_var/runtime/bin/uv"
+    DATA_DIR="$physical_var/runtime"
     VENV_DIR="$DATA_DIR/venv"
     VENV_PY="$VENV_DIR/bin/python3"
+    [[ "$UV" == "$DATA_DIR/bin/uv" ]] && _runtime_no_links "$UV" || { log_msg '[uv] ERROR: private uv must live in runtime/bin'; exit 1; }
     if [[ -e "$DATA_DIR/.hermes-src/active.json" || -L "$DATA_DIR/.hermes-src/active.json" ]]; then
         reuse_runtime || exit 1
         exit 0
@@ -197,7 +202,8 @@ install_runtime() (
     fi
     RUNTIME_PYTHON=$(readlink -e -- "$RUNTIME_PYTHON") || exit 1
     case "$RUNTIME_PYTHON" in
-        "$APP_DIR"/*|"$VENV_DIR"/*) log_msg '[python] ERROR: base interpreter would not survive APP/venv replacement'; exit 1 ;;
+        "$DATA_DIR/python/"*) ;;
+        *) log_msg '[python] ERROR: base interpreter must live in the new runtime/python'; exit 1 ;;
     esac
     _runtime_no_links "$RUNTIME_PYTHON" && [[ -f "$RUNTIME_PYTHON" && -x "$RUNTIME_PYTHON" ]] || exit 1
     log_msg "[python] Interpreter: $RUNTIME_PYTHON"
@@ -267,7 +273,7 @@ install_runtime() (
         fi
     fi
     if [[ "$deps_installed" != 1 ]]; then
-        log_msg '[dependencies] Frozen sync from uv.lock into data/venv; uncached dependencies may download (files.pythonhosted.org). No npm build.'
+        log_msg '[dependencies] Frozen sync from uv.lock into runtime/venv; uncached dependencies may download (files.pythonhosted.org). No npm build.'
         # --frozen 按 uv.lock 固定内容安装，不重新解析。--locked 会重新验证 lock，
         # 并为我们从不安装的 direct-URL/git 条目访问 GitHub。
         if ! (cd -- "$SOURCE" && _runtime_uv sync --project "$SOURCE" --frozen \
@@ -294,8 +300,10 @@ install_runtime() (
 # 仅在运行时健康检查成功后调用。fnOS chown 可能重设 mode，不能用递归 chmod
 # 猜测权限；配置/密钥的 0600、自定义目录权限和 runtime 的执行位均须原样保留。
 repair_data_ownership() {
-    [[ "$DATA_DIR" == "$TRIM_PKGHOME/data" && "$VENV_DIR" == "$DATA_DIR/venv" ]] || return 1
-    "${VENV_DIR}/bin/python3" -I -S - "$TRIM_PKGHOME" "$TRIM_USERNAME" <<'PY'
+    local physical_var
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || return 1
+    [[ "$DATA_DIR" == "$physical_var/runtime" && "$VENV_DIR" == "$DATA_DIR/venv" ]] || return 1
+    "${VENV_DIR}/bin/python3" -I -S - "$physical_var" "$TRIM_USERNAME" <<'PY'
 import collections
 import grp
 import os
@@ -313,7 +321,7 @@ def identity(info):
 
 
 def open_home(path):
-    # 仅解析 fnOS 的 home 根别名。解析后逐层 no-follow 打开，不接受 data 软链。
+    # 调用方传物理 var 根；逐层 no-follow 打开，不接受 runtime 软链。
     physical = os.path.realpath(path, strict=True)
     # Ancestors require search permission, not permission to list their contents.
     fd = os.open('/', PATH_FLAGS)
@@ -387,8 +395,8 @@ def repair(root, uid, gid):
             fix(fd, label)
 
     # 先只读统计，允许 DATA 内 uv 硬链接一起修复，绝不连带修改 DATA 外 inode。
-    walk(root, 'data', False)
-    walk(root, 'data', True)
+    walk(root, 'runtime', False)
+    walk(root, 'runtime', True)
     print(f'[permissions] DATA ownership repaired; original modes preserved ({changed} inodes)')
 
 
@@ -398,7 +406,7 @@ try:
     uid, gid = pwd.getpwnam(username).pw_uid, grp.getgrnam(username).gr_gid
     home_fd = open_home(home)
     try:
-        root_fd = os.open('data', DIR_FLAGS, dir_fd=home_fd)
+        root_fd = os.open('runtime', DIR_FLAGS, dir_fd=home_fd)
         try:
             repair(root_fd, uid, gid)
         finally:
@@ -425,13 +433,17 @@ _node_usable() {
 
 ensure_node() (
     set -e
-    [[ "$DATA_DIR" == "$TRIM_PKGHOME/data" ]] || exit 1
+    local physical_var
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
+    [[ "$DATA_DIR" == "$TRIM_PKGVAR/runtime" || "$DATA_DIR" == "$physical_var/runtime" ]] || exit 1
+    DATA_DIR="$physical_var/runtime"
+    _runtime_no_links "$DATA_DIR" && [[ ! -e "$DATA_DIR" || -d "$DATA_DIR" ]] || exit 1
     local NODE_ROOT="$DATA_DIR/node" WORK="" BACKUP="" cand NODE_SRC=""
     case "$(uname -m)" in x86_64) PRIVATE_LIB_ARCH=x64 ;; aarch64|arm64) PRIVATE_LIB_ARCH=arm64 ;; *) PRIVATE_LIB_ARCH="" ;; esac
     if [[ -n "${APP_DIR:-}" && -n "$PRIVATE_LIB_ARCH" && -f "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" && ! -L "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" ]]; then
         export LD_LIBRARY_PATH="$APP_DIR/lib/$PRIVATE_LIB_ARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
-    if _node_usable "$NODE_ROOT"; then
+    if _runtime_no_links "$NODE_ROOT/bin/node" && _runtime_no_links "$NODE_ROOT/lib/node_modules/npm/bin/npm-cli.js" && _node_usable "$NODE_ROOT"; then
         log_msg "[node] Verified persistent runtime: $("$NODE_ROOT/bin/node" --version)"
         exit 0
     fi
@@ -474,7 +486,8 @@ ensure_node() (
         cand="${cand#*$'\t'}"
         log_msg "[node] Copying verified fnOS Node/npm from $cand"
         mkdir -- "$WORK/node" || exit 1
-        if cp -a -- "$cand/." "$WORK/node/" && _node_usable "$WORK/node"; then
+        if cp -a -- "$cand/." "$WORK/node/" &&
+            _runtime_no_links "$WORK/node/bin/node" && _runtime_no_links "$WORK/node/lib/node_modules/npm/bin/npm-cli.js" && _node_usable "$WORK/node"; then
             NODE_SRC="$cand"
             break
         fi
@@ -502,25 +515,25 @@ ensure_node() (
 
 # Reuse probes run only the newly deployed private validator, never old hooks or repair commands.
 reuse_runtime() (
-    local physical_home
-    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
-    env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" reuse "$physical_home/data" "$APP_DIR" || exit 1
+    local physical_var
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
+    env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" reuse "$physical_var/runtime" "$APP_DIR" || exit 1
     log_msg '[core] Read-only persistent kernel acceptance passed; no uv/pip/git update'
 )
 
 publish_package_selection() (
     [[ "$FNOS_PACKAGE_MODE" == full && "${FNOS_KEEP_KERNEL:-0}" != 1 ]] || exit 0
-    local physical_home
-    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
-    env -i PATH=/usr/bin:/bin "$VENV_DIR/bin/python3" -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" publish "$physical_home/data"         "$physical_home/data/packaged-kernels/$HERMES_COMMIT/src"
+    local physical_var
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
+    env -i PATH=/usr/bin:/bin "$VENV_DIR/bin/python3" -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" publish "$physical_var/runtime"         "$physical_var/runtime/packaged-kernels/$HERMES_COMMIT/src"
 )
 
 # Transfer rollback ownership to the callback until prompts/permissions/final selection succeed.
 finish_deferred_runtime() (
     [[ "${FNOS_RUNTIME_TRANSACTION_OWNED:-0}" == 1 ]] || exit 0
-    local rc="$1" physical_home lock attempt previous failed
-    physical_home=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
-    DATA_DIR="$physical_home/data"
+    local rc="$1" physical_var lock attempt previous failed
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
+    DATA_DIR="$physical_var/runtime"
     VENV_DIR="$DATA_DIR/venv"
     lock="$DATA_DIR/.hermes-runtime-install.lock"
     _runtime_no_links "$lock/transaction" && [[ -f "$lock/transaction" ]] || exit 1

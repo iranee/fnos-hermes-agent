@@ -1,27 +1,26 @@
-_config_version: 52
+_config_version: 58
 database:
-  journal_mode: "wal"
+  journal_mode: wal
 runtime:
   nofile_soft_limit: 4096
   malloc_arena_max: 4
 attachments:
-  storage: "hermes-home"
+  storage: hermes-home
 plugins:
   clone_timeout_seconds: 300
 model:
-  default: ""
-  provider: ""
-providers: {}
-fallback_providers: []
+  default: ''
+  provider: ''
+  base_url: https://openrouter.ai/api/v1
 kanban:
   review_dispatch: true
 cron:
   catch_up_missed: true
 terminal:
-  backend: "local"
-  cwd: "."
+  backend: local
+  cwd: .
   timeout: 180
-  home_mode: "auto"
+  home_mode: auto
   docker_mount_cwd_to_workspace: false
   lifetime_seconds: 300
   process_wait_auto_notify: true
@@ -48,14 +47,14 @@ compression:
   enabled: true
   checkpoint_required: false
   progress_notices: false
-  threshold: 0.50
+  threshold: 0.5
   codex_gpt55_autoraise: true
-  target_ratio: 0.20
+  target_ratio: 0.2
   protect_last_n: 20
   min_tail_user_messages: 1
   max_attempts: 3
   codex_app_server_auto: native
-  codex_responses_native: false
+  codex_responses_native: auto
   codex_responses_compact_threshold: null
   protect_first_n: 3
   idle_compact_after_seconds: 0
@@ -63,8 +62,6 @@ compression:
   proactive_prune_tokens: 0
   proactive_prune_min_result_chars: 8000
   proactive_prune_min_reclaim_tokens: 4096
-prompt_caching:
-  cache_ttl: "5m"
 memory:
   memory_enabled: true
   user_profile_enabled: true
@@ -83,39 +80,47 @@ streaming:
 skills:
   creation_nudge_interval: 15
 agent:
-  max_turns: 500
-  verbose: false
-  reasoning_effort: "medium"
+  reasoning_effort: medium
   reasoning_overrides: {}
-  service_tier: ""
+  service_tier: ''
   fast_auto_seconds: 60
   daybreak: false
   personalities: {}
-gateway:
+  max_turns: 500
+  verbose: false
+gateway: null
 platform_toolsets:
-  cli: [hermes-cli]
-  telegram: [hermes-telegram]
-  discord: [hermes-discord]
-  whatsapp: [hermes-whatsapp]
-  slack: [hermes-slack]
-  signal: [hermes-signal]
-  qqbot: [hermes-qqbot]
-  yuanbao: [hermes-yuanbao]
+  cli:
+  - hermes-cli
+  telegram:
+  - hermes-telegram
+  discord:
+  - hermes-discord
+  whatsapp:
+  - hermes-whatsapp
+  slack:
+  - hermes-slack
+  signal:
+  - hermes-signal
+  qqbot:
+  - hermes-qqbot
+  yuanbao:
+  - hermes-yuanbao
 stt:
   enabled: true
   local:
-    model: "base"
-  language: "zh"
+    model: base
+  language: zh
   openai:
-    model: "whisper-1"
-    language: ""
+    model: whisper-1
+    language: ''
     timeout: 60
     max_retries: 1
 code_execution:
   timeout: 300
   max_tool_calls: 50
 delegation:
-  max_iterations: 250
+  max_iterations: null
 display:
   compact: false
   cleanup_progress: false
@@ -124,18 +129,22 @@ display:
   background_process_notifications: concise
   bell_on_complete: false
   bell_on_prompt: false
-  streaming: true
   skin: default
+  streaming: true
+auth:
+  adopt_external_logins: true
+  codex_login_flow: device_code
+updates:
+  check: false
+  backup_keep: 5
+  non_interactive_local_changes: stash
+  pre_update_backup: false
+providers: {}
+fallback_providers: []
+prompt_caching:
+  cache_ttl: auto
 telemetry:
   shared_metrics:
     enabled: false
     send: false
     offer_version: 2
-auth:
-  adopt_external_logins: true
-  codex_login_flow: device_code
-updates:
-  check: true
-  pre_update_backup: false
-  backup_keep: 5
-  non_interactive_local_changes: "stash"

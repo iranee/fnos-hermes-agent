@@ -196,8 +196,8 @@ def validate_pins(root: Path) -> dict:
     if manifest.get("appname") != "hermes-agent":
         raise Error("Expected manifest appname=hermes-agent")
     app_version = manifest.get("version", "")
-    if not re.fullmatch(r"\d+\.\d+\.\d+-\d+(?:-[BC])?", app_version) or version.get("APP_VERSION") != app_version:
-        raise Error("manifest and app-version.env must carry the same x.y.z-N version")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-\d+(?:-[BC])?)?", app_version) or version.get("APP_VERSION") != app_version:
+        raise Error("manifest and app-version.env must carry the same x.y.z or x.y.z-N version")
     if (core.get("HERMES_VERSION") != prepare.TAG or core.get("HERMES_COMMIT") != prepare.COMMIT
             or prepare.TAG != "v" + app_version.split("-")[0]):
         raise Error("manifest/core pins disagree with prepare-runtime constants")
@@ -343,7 +343,7 @@ def copy_file(source: Path, target: Path, name: str) -> None:
 
 
 def package_name(version: str, mode: str) -> str:
-    if mode not in PACKAGE_MODES or not re.fullmatch(r"\d+\.\d+\.\d+-\d+(?:-[BC])?", version):
+    if mode not in PACKAGE_MODES or not re.fullmatch(r"\d+\.\d+\.\d+(?:-\d+(?:-[BC])?)?", version):
         raise Error("Invalid package mode/version")
     return f"fnos-hermes-agent_v{version}{'_upgrade' if mode == 'upgrade' else ''}_all.fpk"
 

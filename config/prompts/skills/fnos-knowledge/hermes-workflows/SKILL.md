@@ -80,12 +80,12 @@ mv "$TMP/unzipped/fnos" "$SKILL_DIR" && chmod +x "$SKILL_DIR/scripts/fnos-cli"
 不要全局 `pkill` 或按端口杀进程。在已设置 `APP_DIR`、`DATA_DIR` 的运行环境内：
 
 ```bash
-"$APP_DIR/bin/monitor-api" status | webapp/status | dashboard/status
-"$APP_DIR/bin/monitor-api" restart | stop | webapp/stop | dashboard/stop
+"$APP_DIR/bin/monitor-api" status | webapp/status
+"$APP_DIR/bin/monitor-api" restart | stop | webapp/stop
 ```
 
-- 首次配置认证、公开地址、开启 WebApp/Dashboard 用控制面板。
-- `webapp/stop` 只关 WebApp 但可能重启共享 Gateway；`stop` 停整个 Gateway，不关独立 Dashboard；`dashboard/stop` 只停 Dashboard（9119，默认不自启，经 `/app/hermes-agent/dashboard/` 访问）。
+- 首次配置认证、公开地址、开启 WebApp 用控制面板。
+- `webapp/stop` 只关 WebApp 但可能重启共享 Gateway；`stop` 停整个 Gateway。
 - 命令只通过 Unix socket（`$TRIM_APPDEST/hermes-agent.sock`）调用，读取当前 HOME 的令牌。错误须如实报告，配置已保存≠重启成功。
 - 只读诊断：`ss -tlnp | grep <port>`、`ps aux | grep hermes`、`lsof | grep .sock`。
 
@@ -93,7 +93,7 @@ mv "$TMP/unzipped/fnos" "$SKILL_DIR" && chmod +x "$SKILL_DIR/scripts/fnos-cli"
 
 ## 五、核心与依赖管理
 
-- 用户要求主动降级、切回旧内核或降级后 WebApp/Dashboard 打不开时，必须先读相邻 `hermes-safe-downgrade/SKILL.md`。完成前不要刷新或关闭当前对话窗口，并先验证独立执行与恢复通道，不能在活动源码目录原地切版本或批删 `.hermes-stale`。
+- 用户要求主动降级、切回旧内核或降级后 WebApp 打不开时，必须先读相邻 `hermes-safe-downgrade/SKILL.md`。完成前不要刷新或关闭当前对话窗口，并先验证独立执行与恢复通道，不能在活动源码目录原地切版本或批删 `.hermes-stale`。
 - 核心、WebApp、Dashboard 的基础资源随 FPK 提供。已自主升级的内核必须使用与当前源码、依赖和构建收据匹配的资源，不用包内旧资源覆盖新版。资源故障先核对当前代，按实际支持的修复/构建流程处理，不清用户数据。
 - 依赖由应用包用 Python 3.14 与官方 `uv.lock` 安装。对话中不用 `pip` / `uv pip install --upgrade` 替换 Hermes、供应商 SDK 或锁定依赖。用户任务需要额外库时用独立工作目录虚拟环境。
 - 排查版本读实际解释器与安装日志，不假定系统全局 Python。

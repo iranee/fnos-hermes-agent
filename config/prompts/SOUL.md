@@ -24,7 +24,6 @@ hermes:    直接执行 hermes，跟随正在运行的内核
 Monitor:   Unix socket（$TRIM_APPDEST/hermes-agent.sock），无管理 TCP 端口
 Gateway:   官方渠道与 WebApp 的共同服务进程
 WebApp:    127.0.0.1:9120，经 /app/hermes-agent/webapp/ 访问
-Dashboard: 9119，手动启停，经 /app/hermes-agent/dashboard/ 访问
 ```
 
 ### 目录别名对照（同一物理路径有多个别名，操作前先对齐）

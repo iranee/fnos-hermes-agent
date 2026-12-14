@@ -3,17 +3,16 @@
 # build.sh — 在 Linux（含 WSL）上打包 fnOS Hermes Agent 在线安装版的 .fpk
 # =============================================================================
 #
-# 用法:  ./build.sh                 # 版本号自动 +1 后打包
+# 用法:  ./build.sh                 # 三段版本不变；带序号时自动 +1
 #        ./build.sh --no-bump       # 沿用 manifest 当前版本号
-#        ./build.sh --version 0.23.1-022   # 换内核版本时必须指定
+#        ./build.sh --version 1.0.1 # 换内核版本时必须指定
 #        ./build.sh --check-only    # 校验源码/TUI、私有库/许可与 fnos-cli Skill，不写版本、不打包
 #
 # 输出: dist/fnos-<app>_v<版本>_all.fpk 与 dist/fnos-<app>_v<版本>_upgrade_all.fpk。
 #   完整版把核心源码作为单个归档放在 hermes-kernel/；仅应用升级包只排除这个目录，保留 TUI 等全部其他载荷；两包 platform=all。
 #   包内同时带 lib/x64 与 lib/arm64 两份私有 libatomic，设备上按 uname -m 选用。
 #
-# 版本号规则: <内核版本>-<序号>，从 102 起每次打包 +1，不按日期重置。
-#   例: 0.23.0-122 → 0.23.0-123；换内核到 0.23.1 后手动指定 0.23.1-022，再往后自动 +1。
+# 正式版本使用 x.y.z；开发版本可使用 x.y.z-N，序号不按日期重置。
 #
 # 在线安装版：包内不带 Python、uv 和依赖 wheel，这些由安装/升级钩子在设备上
 #   从国内镜像下载（CPython: npmmirror，uv: 阿里云/清华 PyPI，依赖: 阿里云 PyPI，
@@ -224,12 +223,12 @@ step "2. 计算本次打包版本号"
 # -----------------------------------------------------------------------------
 TODAY_ISO=$(date +%F)
 VERSION="${VERSION_OVERRIDE:-$CURRENT_VERSION}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)(-[BC])?$ ]] || die "版本号格式应为 x.y.z-N、x.y.z-N-B 或 x.y.z-N-C: $VERSION"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-([0-9]+)(-[BC])?)?$ ]] || die "版本号格式应为 x.y.z 或 x.y.z-N: $VERSION"
 if [[ -n "$VERSION_OVERRIDE" ]]; then
     [[ "${VERSION%%-*}" == "$CORE_VERSION" ]] || die "指定版本 $VERSION 与内核 $HERMES_VERSION 不一致"
-elif [[ "$BUMP" == 1 ]]; then
-    SERIAL="${BASH_REMATCH[1]}"
-    SUFFIX="${BASH_REMATCH[2]:-}"
+elif [[ "$BUMP" == 1 && -n "${BASH_REMATCH[2]:-}" ]]; then
+    SERIAL="${BASH_REMATCH[2]}"
+    SUFFIX="${BASH_REMATCH[3]:-}"
     SERIAL=$(printf '%0*d' "${#SERIAL}" $(( 10#$SERIAL + 1 )))
     VERSION="$CORE_VERSION-$SERIAL$SUFFIX"
 fi
@@ -562,7 +561,7 @@ PY
 
 printf '\n'
 info "=========================================="
-info "  双包构建完成（版本 $VERSION，下次打包自动 +1）"
+info "  双包构建完成（版本 $VERSION）"
 for name in "$FULL_FPK_NAME" "$UPGRADE_FPK_NAME"; do
     info "  文件: $DIST_DIR/$name（platform=all，$(du -h -- "$DIST_DIR/$name" | cut -f1)）"
     info "  SHA256: $(sha256_of "$DIST_DIR/$name")"

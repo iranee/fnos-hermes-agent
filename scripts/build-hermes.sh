@@ -19,7 +19,7 @@
 # 之后 ./build.sh 按 runtime/hermes-version.env 校验并打包，换内核时用 --version <内核>-<序号>。
 #
 # 构建工具只在本机使用，不进安装包（安装包的 Node 由 fnOS 的 Node.js 26 应用提供）:
-#   HERMES_BUILD_NODE  Node 26 或更新版本的 node 路径，默认找 PATH 和 ~/.nvm
+#   HERMES_BUILD_NODE  与 .node-version 同版本的 node 路径（构建回执会记录 Node 版本），默认找 PATH 和 ~/.nvm
 #   HERMES_BUILD_UV    uv 路径，默认找 PATH
 #   HERMES_BUILD_TMP   临时构建目录的上级目录，默认 $HOME，不能放在 /mnt/ 下
 #   GITHUB_TOKEN       可选，读取 GitHub Releases 时避免匿名限流
@@ -311,15 +311,16 @@ if [[ "$FORCE" != 1 && -f "$RUNTIME_PIN" ]] && verify_assets "$RUNTIME_DIR" "$RU
     exit 0
 fi
 
-# 构建工具：只在本机使用，不进安装包。
+# 构建工具：只在本机使用，不进安装包。Node 必须与 GitHub 构建同版本（.node-version），回执才一致。
+NODE_PIN=$(<"$ROOT/.node-version")
 NODE=""
 for candidate in "${HERMES_BUILD_NODE:-}" "$(command -v node || true)" "$HOME"/.nvm/versions/node/v*/bin/node; do
     [[ -n "$candidate" && -x "$candidate" ]] || continue
-    major=$("$candidate" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)
-    if [[ "$major" =~ ^[0-9]+$ && "$major" -ge 26 ]]; then NODE="$candidate"; break; fi
-    [[ "$candidate" != "${HERMES_BUILD_NODE:-}" ]] || die "HERMES_BUILD_NODE 指向的 Node 版本低于 26: $candidate"
+    found=$("$candidate" -p 'process.versions.node' 2>/dev/null || true)
+    if [[ "$found" == "$NODE_PIN" ]]; then NODE="$candidate"; break; fi
+    [[ "$candidate" != "${HERMES_BUILD_NODE:-}" ]] || die "HERMES_BUILD_NODE 指向的是 Node $found，需要 $NODE_PIN: $candidate"
 done
-[[ -n "$NODE" ]] || die "没有找到 Node 26 或更新版本（只用于本机编译 WebApp 和 TUI）。请用 HERMES_BUILD_NODE=/路径/bin/node 指定"
+[[ -n "$NODE" ]] || die "没有找到 Node $NODE_PIN（只用于本机编译 WebApp 和 TUI，须与 GitHub 构建同版本）。请用 HERMES_BUILD_NODE=/路径/bin/node 指定"
 [[ -x "$(dirname -- "$NODE")/npm" ]] || die "$(dirname -- "$NODE") 下没有 npm"
 UV="${HERMES_BUILD_UV:-$(command -v uv || true)}"
 [[ -n "$UV" && -x "$UV" ]] || die "没有找到 uv。请用 HERMES_BUILD_UV=/路径/uv 指定"
@@ -328,6 +329,7 @@ info "构建工具: Node $("$NODE" --version)（$NODE），$("$UV" --version)（
 PROJECT="$WORK/project"
 mkdir -p -- "$PROJECT/scripts" "$PROJECT/config/bootstrap"
 cp -- "$ROOT/scripts/ci-runtime.sh" "$ROOT/scripts/prepare-runtime.py" "$ROOT/scripts/build-tui.sh" "$PROJECT/scripts/"
+cp -- "$ROOT/.node-version" "$PROJECT/"
 printf 'HERMES_VERSION=%s\nHERMES_COMMIT=%s\nHERMES_TAG=%s\n' "$SEL_TAG" "$SEL_COMMIT" "$SEL_TAGOBJ" \
     > "$PROJECT/config/bootstrap/hermes-version.env"
 LOG="$TMP_PARENT/hermes-build-$SEL_TAG-$(date +%Y%m%d-%H%M%S).log"

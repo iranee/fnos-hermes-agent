@@ -122,8 +122,13 @@ for name in TRIM_APPDEST TRIM_PKGHOME TRIM_PKGVAR; do
     printf -v "$name" '%s' "$value"
 done
 APP_DIR="$TRIM_APPDEST"
+[[ ! -d "$TRIM_PKGHOME" ]] || TRIM_PKGHOME=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
+[[ ! -d "$TRIM_PKGVAR" ]] || TRIM_PKGVAR=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
 DATA_DIR="$TRIM_PKGHOME/data"
+LEGACY_DATA_DIR="$DATA_DIR"
 VAR_DIR="$TRIM_PKGVAR"
+USER_DATA_DIR="$VAR_DIR/hermes"
+RUNTIME_DIR="$VAR_DIR/runtime"
 SOCKET_PATH="$APP_DIR/hermes-agent.sock"
 # fnOS 在本钩子之后才创建 TRIM_PKGVAR，包用户也无法在 root 所有的 @appdata 卷下自行创建，
 # 因此这里的持久日志是可选的。
@@ -276,7 +281,7 @@ real_instance_path() {
     local path="$1" root canonical
     [[ "$path" == /* && -e "$path" ]] || return 1
     path=$(readlink -e -- "$path" 2>/dev/null) || { PROC_PATH_ERROR=1; return 1; }
-    for root in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR"; do
+    for root in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR" "$USER_DATA_DIR" "$RUNTIME_DIR"; do
         [[ -d "$root" ]] || continue
         canonical=$(readlink -e -- "$root" 2>/dev/null) || { PROC_PATH_ERROR=1; return 1; }
         [[ "$canonical" == /* && "$canonical" != / && -d "$canonical" && "$root" -ef "$canonical" ]] || continue
@@ -293,15 +298,15 @@ related_path() {
         [[ -n "$base" ]] || return 1
         path="$base/$path"
     fi
-    case "$path" in "$APP_DIR"|"$APP_DIR"/*|"$TRIM_PKGHOME"|"$TRIM_PKGHOME"/*|"$DATA_DIR"|"$DATA_DIR"/*) return 0 ;; esac
+    case "$path" in "$APP_DIR"|"$APP_DIR"/*|"$TRIM_PKGHOME"|"$TRIM_PKGHOME"/*|"$DATA_DIR"|"$DATA_DIR"/*|"$USER_DATA_DIR"|"$USER_DATA_DIR"/*|"$RUNTIME_DIR"|"$RUNTIME_DIR"/*) return 0 ;; esac
     # 先检查目录链，不能让 venv/python 的共享解释器链接掩盖本实例目录别名。
     parent="$path"
     while [[ -n "$parent" && "$parent" != / ]]; do
-        if same_directory "$parent" "$APP_DIR" || same_directory "$parent" "$TRIM_PKGHOME" || same_directory "$parent" "$DATA_DIR"; then return 0; fi
+        if same_directory "$parent" "$APP_DIR" || same_directory "$parent" "$TRIM_PKGHOME" || same_directory "$parent" "$DATA_DIR" || same_directory "$parent" "$USER_DATA_DIR" || same_directory "$parent" "$RUNTIME_DIR"; then return 0; fi
         if [[ -L "$parent" && -d "$parent" ]]; then
             resolved=$(readlink -m -- "$parent" 2>/dev/null) || { PROC_PATH_ERROR=1; return 1; }
             while [[ -n "$resolved" && "$resolved" != / ]]; do
-                if same_directory "$resolved" "$APP_DIR" || same_directory "$resolved" "$TRIM_PKGHOME" || same_directory "$resolved" "$DATA_DIR"; then return 0; fi
+                if same_directory "$resolved" "$APP_DIR" || same_directory "$resolved" "$TRIM_PKGHOME" || same_directory "$resolved" "$DATA_DIR" || same_directory "$resolved" "$USER_DATA_DIR" || same_directory "$resolved" "$RUNTIME_DIR"; then return 0; fi
                 resolved="${resolved%/*}"
             done
         fi
@@ -309,7 +314,7 @@ related_path() {
     done
     path=$(readlink -m -- "$path" 2>/dev/null) || { PROC_PATH_ERROR=1; return 1; }
     while [[ -n "$path" && "$path" != / ]]; do
-        if same_directory "$path" "$APP_DIR" || same_directory "$path" "$TRIM_PKGHOME" || same_directory "$path" "$DATA_DIR"; then return 0; fi
+        if same_directory "$path" "$APP_DIR" || same_directory "$path" "$TRIM_PKGHOME" || same_directory "$path" "$DATA_DIR" || same_directory "$path" "$USER_DATA_DIR" || same_directory "$path" "$RUNTIME_DIR"; then return 0; fi
         path="${path%/*}"
     done
     return 1
@@ -319,7 +324,7 @@ related_path() {
 related_value() {
     local value="$1" base="${2:-}" part root rest before after previous
     local -a parts=()
-    for root in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR"; do
+    for root in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR" "$USER_DATA_DIR" "$RUNTIME_DIR"; do
         rest="$value" previous=""
         while [[ "$rest" == *"$root"* ]]; do
             before="$previous${rest%%"$root"*}" after="${rest#*"$root"}"
@@ -388,7 +393,7 @@ inspect_process() {
     for entry in "${PROC_ENV_ENTRIES[@]}"; do
         key="${entry%%=*}"
         case "$key" in
-            APP_DIR|DATA_DIR|HOME|HERMES_HOME)
+            APP_DIR|DATA_DIR|HOME|HERMES_HOME|RUNTIME_DIR)
                 counts[$key]=$((${counts[$key]:-0} + 1))
                 PROC_ENV[$key]="${entry#*=}" ;;
         esac
@@ -396,7 +401,7 @@ inspect_process() {
         [[ "$entry" == *=* && -n "$key" ]] || error+='malformed environ entry; '
     done
     # 普通外部进程不必声明本实例字段，但已有身份字段不可重复或损坏。
-    for key in APP_DIR DATA_DIR HOME HERMES_HOME; do
+    for key in APP_DIR DATA_DIR HOME HERMES_HOME RUNTIME_DIR; do
         if (( ${counts[$key]:-0} > 1 )); then
             error+="duplicate $key; "
         elif [[ "${counts[$key]:-0}" == 1 && "${PROC_ENV[$key]}" != /* ]]; then
@@ -422,13 +427,20 @@ owned_process() {
     start="$PROC_START"
     [[ -z "$expected" || "$PROC_START" == "$expected" ]] || { PROC_REASON='start time changed'; return 1; }
     package_uids || { PROC_REASON='UID does not match exclusive package account'; return 1; }
-    # 两种授权都不能覆盖已存在字段的冲突。缺失字段仅允许由真实路径补足。
-    for key in APP_DIR DATA_DIR HOME HERMES_HOME; do
-        [[ -v PROC_ENV[$key] ]] || continue
-        target="$DATA_DIR"
-        [[ "$key" != APP_DIR ]] || target="$APP_DIR"
-        same_directory "${PROC_ENV[$key]}" "$target" || { PROC_REASON="$key does not match instance"; return 1; }
+    # 旧/新身份必须整组一致，缺字段仍只能由真实 exe/cwd 补足。
+    local root match=0 kernel_root
+    [[ ! -v PROC_ENV[APP_DIR] ]] || same_directory "${PROC_ENV[APP_DIR]}" "$APP_DIR" || { PROC_REASON='APP_DIR does not match instance'; return 1; }
+    [[ ! -v PROC_ENV[RUNTIME_DIR] ]] || same_directory "${PROC_ENV[RUNTIME_DIR]}" "$RUNTIME_DIR" || { PROC_REASON='RUNTIME_DIR does not match instance'; return 1; }
+    for root in "$USER_DATA_DIR" "$LEGACY_DATA_DIR"; do
+        match=1
+        for key in DATA_DIR HOME HERMES_HOME; do
+            [[ ! -v PROC_ENV[$key] ]] || same_directory "${PROC_ENV[$key]}" "$root" || match=0
+        done
+        [[ "$match" != 1 ]] || break
     done
+    [[ "$match" == 1 ]] || { PROC_REASON='mixed or foreign user data identity'; return 1; }
+    kernel_root="$RUNTIME_DIR"
+    [[ "$root" != "$LEGACY_DATA_DIR" ]] || kernel_root="$LEGACY_DATA_DIR"
     if [[ ! -v PROC_ENV[APP_DIR] || ! -v PROC_ENV[DATA_DIR] ]]; then
         # 只传入已完整读取的内核 exe/cwd。不使用 argv、-c 源码或其他环境值。
         for target in "$PROC_EXE" "$PROC_CWD"; do
@@ -440,13 +452,13 @@ owned_process() {
     args=("${PROC_ARGS[@]}")
     case "${args[0]##*/}" in
         python|python3)
-            if instance_entry "${args[1]}" "$DATA_DIR/venv/bin/hermes"; then args=("${args[@]:1}"); fi ;;
+            if instance_entry "${args[1]}" "$kernel_root/venv/bin/hermes"; then args=("${args[@]:1}"); fi ;;
     esac
-    if instance_entry "${args[0]}" "$DATA_DIR/venv/bin/hermes"; then
+    if instance_entry "${args[0]}" "$kernel_root/venv/bin/hermes"; then
         hermes_entry=bin
         sub=("${args[@]:1}")
-    elif instance_entry "${args[0]}" "$DATA_DIR/venv/bin/python" ||
-         instance_entry "${args[0]}" "$DATA_DIR/venv/bin/python3"; then
+    elif instance_entry "${args[0]}" "$kernel_root/venv/bin/python" ||
+         instance_entry "${args[0]}" "$kernel_root/venv/bin/python3"; then
         if [[ "${args[1]}" == -m && "${args[2]}" == hermes_cli.main ]]; then
             hermes_entry=module
             sub=("${args[@]:3}")

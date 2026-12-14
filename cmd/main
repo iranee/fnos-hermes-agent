@@ -1,5 +1,6 @@
 #!/bin/bash
 
+[[ "${1:-}" != stop ]] || export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 for name in TRIM_APPDEST TRIM_PKGHOME TRIM_PKGVAR; do
     value="${!name}"
     case "$value" in
@@ -14,8 +15,18 @@ for name in TRIM_APPDEST TRIM_PKGHOME TRIM_PKGVAR; do
 done
 
 APP_DIR="$TRIM_APPDEST"
-DATA_DIR="$TRIM_PKGHOME/data"
+# 平台父根允许别名。
+if [[ -d "$TRIM_PKGHOME" ]]; then
+    TRIM_PKGHOME=$(cd -P -- "$TRIM_PKGHOME" && pwd -P) || exit 1
+elif [[ "${1:-}" != stop ]]; then
+    exit 1
+fi
+mkdir -p -- "$TRIM_PKGVAR" || exit 1
+TRIM_PKGVAR=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
 VAR_DIR="$TRIM_PKGVAR"
+DATA_DIR="$VAR_DIR/hermes"
+USER_DATA_DIR="$DATA_DIR"
+RUNTIME_DIR="$VAR_DIR/runtime"
 BOOT_SCRIPT="$APP_DIR/server/boot.js"
 SOCKET_PATH="$APP_DIR/hermes-agent.sock"
 PID_FILE="$VAR_DIR/app.pid"
@@ -26,11 +37,11 @@ log_msg() { printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE
 if [[ "${1:-}" == stop ]]; then
     export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 else
-    # DATA may have been removed while the shared backups survived. Recreate only
-    # the private empty directory so Node can expose the explicit recovery action.
-    [[ ! -L "$TRIM_PKGHOME/data" ]] || exit 1
-    [[ -d "$TRIM_PKGHOME" ]] && mkdir -p -- "$TRIM_PKGHOME/data" || exit 1
-    for dir in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR"; do
+    # 仅准备空目录，不提前补默认资料。
+    for dir in "$DATA_DIR" "$RUNTIME_DIR"; do
+        [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] && mkdir -p -- "$dir" || exit 1
+    done
+    for dir in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR" "$RUNTIME_DIR"; do
         if [[ ! -d "$dir" ]]; then
             printf 'Required directory missing: %s\n' "$dir" >&2
             exit 1
@@ -39,9 +50,9 @@ else
 fi
 mkdir -p -- "$VAR_DIR" || exit 1
 : >> "$LOG_FILE" || exit 1
-export APP_DIR DATA_DIR VAR_DIR
+export APP_DIR DATA_DIR RUNTIME_DIR VAR_DIR USER_DATA_DIR
 if [[ "${1:-}" != stop ]]; then
-    export PATH="$DATA_DIR/venv/bin:$DATA_DIR/node/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin"
+    export PATH="$RUNTIME_DIR/venv/bin:$RUNTIME_DIR/node/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin"
     case "$(uname -m)" in x86_64) PRIVATE_LIB_ARCH=x64 ;; aarch64|arm64) PRIVATE_LIB_ARCH=arm64 ;; *) PRIVATE_LIB_ARCH="" ;; esac
     if [[ -n "$PRIVATE_LIB_ARCH" && -f "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" && ! -L "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" ]]; then
         export LD_LIBRARY_PATH="$APP_DIR/lib/$PRIVATE_LIB_ARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -129,7 +140,7 @@ read_stop_paths() {
     local pid="$1" root kind path
     local -a roots=()
     PROC_EXE='' PROC_CWD='' PROC_EXE_ROOT='' PROC_CWD_ROOT=''
-    for root in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR"; do
+    for root in "$APP_DIR" "$TRIM_PKGHOME" "$DATA_DIR" "$RUNTIME_DIR"; do
         root=$(readlink -e -- "$root" 2>/dev/null) || continue
         [[ "$root" == /* && "$root" != / && -d "$root" ]] && roots+=("$root")
     done
@@ -200,13 +211,25 @@ read_identity() {
 declare -a PROC_ARGS=() PROC_PARTS=()
 declare -A PROC_ENV=()
 
+# 进程带的实例标签必须全部指向本实例，任何一项不符都不认领。
+identity_group() {
+    local key
+    [[ -z "${PROC_ENV[APP_DIR]+present}" ]] || same_dir "${PROC_ENV[APP_DIR]}" "$APP_DIR" || return 1
+    [[ -z "${PROC_ENV[RUNTIME_DIR]+present}" ]] || same_dir "${PROC_ENV[RUNTIME_DIR]}" "$RUNTIME_DIR" || return 1
+    for key in DATA_DIR HOME HERMES_HOME; do
+        [[ -z "${PROC_ENV[$key]+present}" ]] || same_dir "${PROC_ENV[$key]}" "$DATA_DIR" || return 1
+    done
+}
+
 # start/status 仍只接受原有的精准入口。不能把任意 package UID 工作负载当 boot。
 known_command() {
     local kind="$1"
+    identity_group || return 1
+    local kernel_root="$RUNTIME_DIR"
     local -a args=("${PROC_ARGS[@]}")
     # 仅规范化本实例 Python 的可选 -P -m，后续仍使用原有精确参数规则。
-    if [[ ( "$kind" == gateway || "$kind" == dashboard ) &&
-          ( "${args[0]}" == "$DATA_DIR/venv/bin/python" || "${args[0]}" == "$DATA_DIR/venv/bin/python3" ) &&
+    if [[ "$kind" == gateway &&
+          ( "${args[0]}" == "$kernel_root/venv/bin/python" || "${args[0]}" == "$kernel_root/venv/bin/python3" ) &&
           "${args[1]}" == -P && "${args[2]}" == -m ]]; then
         args=("${args[0]}" "${args[@]:2}")
     fi
@@ -215,24 +238,16 @@ known_command() {
             [[ ( "${args[0]##*/}" == node || "${args[0]##*/}" == nodejs ) && "${args[1]}" == "$BOOT_SCRIPT" ]] || return 1
             ;;
         gateway)
-            if [[ "${args[0]}" == "$DATA_DIR/venv/bin/hermes" ]]; then
+            if [[ "${args[0]}" == "$kernel_root/venv/bin/hermes" ]]; then
                 [[ "${args[1]}" == gateway && "${args[2]}" == run ]] || return 1
-            elif [[ ( "${args[0]}" == "$DATA_DIR/venv/bin/python" || "${args[0]}" == "$DATA_DIR/venv/bin/python3" ) && "${args[1]}" == -m ]]; then
-                # 模块方式启动只有一种精确命令，仅允许可选的 --quiet。
+            elif [[ ( "${args[0]}" == "$kernel_root/venv/bin/python" || "${args[0]}" == "$kernel_root/venv/bin/python3" ) && "${args[1]}" == -m ]]; then
+                # 模块方式启动只有一种精确命令，仅允许可选的 --quiet 和跟在它后面的 --external-supervisor。
                 [[ "${args[2]}" == hermes_cli.main && "${args[3]}" == gateway && "${args[4]}" == run &&
-                   ( ${#args[@]} == 5 || ( ${#args[@]} == 6 && "${args[5]}" == --quiet ) ) ]] || return 1
+                   ( ${#args[@]} == 5 || ( ${#args[@]} == 6 && "${args[5]}" == --quiet ) ||
+                     ( ${#args[@]} == 7 && "${args[5]}" == --quiet && "${args[6]}" == --external-supervisor ) ) ]] || return 1
             else
-                [[ "${args[0]##*/}" == python* && "${args[1]}" == "$DATA_DIR/venv/bin/hermes" && "${args[2]}" == gateway && "${args[3]}" == run ]] || return 1
+                [[ "${args[0]##*/}" == python* && "${args[1]}" == "$kernel_root/venv/bin/hermes" && "${args[2]}" == gateway && "${args[3]}" == run ]] || return 1
             fi
-            ;;
-        dashboard)
-            local dashboard_port="${PROC_ENV[DASHBOARD_PORT]:-9119}"
-            [[ "$dashboard_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( dashboard_port <= 65535 )) || return 1
-            [[ ( "${args[0]}" == "$DATA_DIR/venv/bin/python" || "${args[0]}" == "$DATA_DIR/venv/bin/python3" ) &&
-               ${#args[@]} == 11 && "${args[1]}" == -m && "${args[2]}" == hermes_cli.main &&
-               "${args[3]}" == dashboard && "${args[4]}" == --host && "${args[5]}" == 127.0.0.1 &&
-               "${args[6]}" == --port && "${args[7]}" == "$dashboard_port" && "${args[8]}" == --no-open &&
-               "${args[9]}" == --skip-build && "${args[10]}" == --isolated ]] || return 1
             ;;
         *) return 1 ;;
     esac
@@ -240,13 +255,10 @@ known_command() {
 
 known_environment() {
     local kind="$1"
+    identity_group || return 1
     same_dir "${PROC_ENV[APP_DIR]:-}" "$APP_DIR" && same_dir "${PROC_ENV[DATA_DIR]:-}" "$DATA_DIR" || return 1
-    if [[ -n "${PROC_ENV[HERMES_HOME]+present}" ]]; then
-        same_dir "${PROC_ENV[HERMES_HOME]}" "$DATA_DIR" || return 1
-    fi
     [[ "$kind" == boot ]] && return 0
-    same_dir "${PROC_ENV[HOME]:-}" "$DATA_DIR" || return 1
-    [[ "$kind" != dashboard ]] || same_dir "${PROC_ENV[HERMES_HOME]:-}" "$DATA_DIR"
+    same_dir "${PROC_ENV[HOME]:-}" "$DATA_DIR"
 }
 
 owned_process() {
@@ -262,7 +274,7 @@ status() {
 
 check_ports() {
     local name port
-    for name in GATEWAY_PORT WEBAPP_PORT DASHBOARD_PORT; do
+    for name in GATEWAY_PORT WEBAPP_PORT; do
         port="${!name:-}"
         [[ -n "$port" ]] || continue
         if [[ ! "$port" =~ ^[1-9][0-9]*$ || ${#port} -gt 5 ]] || (( port > 65535 )); then
@@ -270,7 +282,7 @@ check_ports() {
             return 1
         fi
     done
-    export GATEWAY_PORT WEBAPP_PORT DASHBOARD_PORT
+    export GATEWAY_PORT WEBAPP_PORT
 }
 
 health_ok() {
@@ -294,19 +306,16 @@ req.on("error", () => process.exit(1));
 }
 
 find_panel_node() {
-    local candidate app version major best=0
-    NODE_BIN=$(command -v node) || NODE_BIN=''
-    if [[ -n "$NODE_BIN" ]] && "$NODE_BIN" --version >/dev/null 2>&1; then return 0; fi
-    NODE_BIN=''
-    for candidate in /var/apps/nodejs*/target/bin/node; do
-        app="${candidate%/target/bin/node}"
-        [[ "${app##*/}" =~ ^nodejs(_v[0-9]+)?$ && -x "$candidate" ]] || continue
-        version=$("$candidate" --version 2>/dev/null) || continue
-        [[ "$version" =~ ^v([0-9]+)\. ]] || continue
-        major="${BASH_REMATCH[1]}"
-        if (( major >= 22 && major > best )); then NODE_BIN="$candidate"; best="$major"; fi
+    local path
+    NODE_BIN="$RUNTIME_DIR/node/bin/node"
+    path="$NODE_BIN"
+    while [[ -n "$path" && "$path" != / ]]; do
+        [[ ! -L "$path" ]] || { log_msg "Node runtime path contains a symlink: $path"; return 1; }
+        path="${path%/*}"
     done
-    [[ -n "$NODE_BIN" ]] || { log_msg '管理面板找不到可用的 Node，请先恢复 fnOS Node.js 依赖应用'; return 1; }
+    [[ -f "$NODE_BIN" && -x "$NODE_BIN" ]] && "$NODE_BIN" --version >/dev/null 2>&1 || {
+        log_msg '管理面板找不到新 runtime 中的 Node，请重新执行安装/升级回调准备 Node.js 依赖'; return 1;
+    }
 }
 
 ensure_shared_storage() {
@@ -333,6 +342,8 @@ start_process() {
     find_panel_node || return 1
     [[ -r "$BOOT_SCRIPT" ]] || { log_msg "Missing $BOOT_SCRIPT"; return 1; }
     check_ports || return 1
+    . "$APP_DIR/config/bootstrap/data-layout.sh" || return 1
+    data_layout_aliases || { log_msg '用户 tools/installs 接口存在未知对象；未替换，继续开面板'; }
     ensure_shared_storage
 
     # PID 文件丢失时只接管归属明确的 boot，不抢占现有 socket。
@@ -348,7 +359,7 @@ start_process() {
         pid="$found"
     else
         chmod 755 "$APP_DIR" 2>/dev/null
-        log_msg "Starting $BOOT_SCRIPT; DATA_DIR=$DATA_DIR; preferred_ports=${GATEWAY_PORT:-8642}/${DASHBOARD_PORT:-9119}/${WEBAPP_PORT:-9120}"
+        log_msg "Starting $BOOT_SCRIPT; DATA_DIR=$DATA_DIR; preferred_ports=${GATEWAY_PORT:-8642}/${WEBAPP_PORT:-9120}"
         HOME="$DATA_DIR" HERMES_HOME="$DATA_DIR" MONITOR_SOCKET_PATH="$SOCKET_PATH" BASE_PATH="/app/hermes-agent" "$NODE_BIN" "$BOOT_SCRIPT" >> "$LOG_FILE" 2>&1 &
         pid=$!
     fi
@@ -424,7 +435,7 @@ classify_stop() {
     local kind key expected
     PROC_REASON=package-uid-unverified
     [[ -z "$PACKAGE_UID" ]] || package_uids_match || return 1
-    for kind in boot gateway dashboard; do
+    for kind in boot gateway; do
         if known_command "$kind" && known_environment "$kind"; then
             STOP_KIND="$kind"
             return 0
@@ -434,12 +445,7 @@ classify_stop() {
     PROC_REASON=package-uid-unverified
     package_uids_match || return 1
     PROC_REASON=instance-tags-conflict
-    for key in APP_DIR DATA_DIR HOME HERMES_HOME; do
-        [[ -n "${PROC_ENV[$key]+present}" ]] || continue
-        expected="$DATA_DIR"
-        [[ "$key" != APP_DIR ]] || expected="$APP_DIR"
-        same_dir "${PROC_ENV[$key]}" "$expected" || return 1
-    done
+    identity_group || return 1
     PROC_REASON=instance-tags-or-paths-unverified
     (( (APP_MATCH && DATA_MATCH) || PROC_PATH_MATCH )) || return 1
     STOP_KIND=workload
@@ -453,10 +459,10 @@ instance_related() {
     (( APP_MATCH || DATA_MATCH )) && return 0
     for entry in "${PROC_ARGS[@]}"; do
         case "$entry" in
-            *"$APP_DIR/"*|*"$TRIM_PKGHOME/"*|*"$DATA_DIR/"*) return 0 ;;
+            *"$APP_DIR/"*|*"$TRIM_PKGHOME/"*|*"$DATA_DIR/"*|*"$RUNTIME_DIR/"*) return 0 ;;
         esac
     done
-    known_command boot || known_command gateway || known_command dashboard
+    known_command boot || known_command gateway
 }
 
 stop_snapshot() {
@@ -516,7 +522,7 @@ terminate_owned() {
     for ((rounds=0; rounds<200; rounds++)); do
         stop_snapshot
         active=0
-        for kind in boot gateway dashboard workload; do
+        for kind in boot gateway workload; do
             [[ "$phase" != boot || "$kind" == boot ]] || continue
             for index in "${!STOP_PIDS[@]}"; do
                 [[ "${STOP_KINDS[$index]}" == "$kind" ]] || continue
@@ -539,7 +545,7 @@ terminate_owned() {
 
 cleanup_stale_pids() {
     local file value
-    for file in "$PID_FILE" "$VAR_DIR/gateway.pid" "$VAR_DIR/dashboard.pid"; do
+    for file in "$PID_FILE" "$VAR_DIR/gateway.pid"; do
         [[ -f "$file" && ! -L "$file" && -r "$file" ]] || continue
         value=$(< "$file")
         valid_pid "$value" || continue
@@ -553,6 +559,7 @@ cleanup_stale_pids() {
 }
 
 stop_process() {
+    local PATH=/usr/bin:/usr/sbin:/bin:/sbin
     local PACKAGE_UID='' BOOT_SIGNAL=KILL monitor STOP_KIND STOP_REMAINS STOP_FINAL=0
     local -A STOP_EXCLUDED=() STOP_STARTS=() STOP_UIDS=() STOP_SENT=()
     local -a STOP_PIDS=() STOP_KINDS=()

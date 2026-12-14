@@ -13,11 +13,14 @@ HERMES_TAG=$(sed -n 's/^HERMES_TAG=//p' config/bootstrap/hermes-version.env)
 : "${HERMES_BUILD_WORK:?Set HERMES_BUILD_WORK to a new build directory}"
 [[ ! -e "$HERMES_BUILD_WORK" ]] || { printf '%s\n' 'Build directory already exists' >&2; exit 1; }
 [[ ! -e app/hermes-src && ! -e runtime ]] || { printf '%s\n' 'Runtime output already exists; use a clean checkout' >&2; exit 1; }
-for tool in git node uv python3 tar sha256sum; do
+for tool in git node uv python3 tar sha256sum flock; do
     command -v "$tool" >/dev/null || { printf 'Missing command: %s\n' "$tool" >&2; exit 1; }
 done
 NODE=$(command -v node)
-[[ "$("$NODE" -p 'process.versions.node.split(".")[0]')" -ge 26 ]] || { printf '%s\n' 'Node >= 26 required' >&2; exit 1; }
+# 构建记录会写入 Node 版本；本机与 GitHub 都用 .node-version 这一个版本，回执才一致。
+NODE_PIN=$(<.node-version)
+[[ "$("$NODE" -p 'process.versions.node')" == "$NODE_PIN" ]] ||
+    { printf 'Node %s required (.node-version), found %s\n' "$NODE_PIN" "$("$NODE" --version)" >&2; exit 1; }
 mkdir -p -- "$HERMES_BUILD_WORK"
 WORK=$(cd -- "$HERMES_BUILD_WORK" && pwd -P)
 mkdir -p -- "$WORK/home" "$WORK/cache" "$WORK/tmp"
@@ -59,13 +62,22 @@ PY
     export PATH="$PNPM_DIR:$PATH"
     pnpm --version
 fi
+# Dashboard 构建记录会写入图标目录的绝对路径。用固定路径，同一内核每次构建的回执才完全相同，
+# 设备上保留的旧源码才能被新包认出并直接沿用。
+# 锁随进程结束释放；上次构建被强行中断留下的目录，拿到锁后直接清掉。
+ICONS=/tmp/fnos-hermes-build-icons
+exec 9>"$ICONS.lock"
+flock -n 9 || { printf '%s\n' "另一次构建正在使用 $ICONS，等它结束再试" >&2; exit 1; }
+rm -rf -- "$ICONS"
+mkdir -- "$ICONS"
+trap 'rm -rf -- "$ICONS"' EXIT
 uv venv --python "${HERMES_BUILD_PYTHON:-3.14}" "$WORK/icons-venv"
-uv pip install --python "$WORK/icons-venv/bin/python" --no-deps Pillow==13.0.0 resvg-py==0.5.0
+uv pip install --python "$WORK/icons-venv/bin/python" --no-deps Pillow==13.0.0 resvg-py==0.5.0 defusedxml==0.7.1
 (cd -- "$SRC" && "$NODE" apps/desktop/scripts/build-webapp.mjs)
 "$NODE" "$SRC/scripts/build/node-deps.mjs" --source "$SRC" --workspace web
-"$WORK/icons-venv/bin/python" "$SRC/scripts/generate_icons.py" --source "$SRC" --out "$WORK/icons"
-(cd -- "$SRC" && "$NODE" scripts/build/web.mjs --source "$SRC" --icons "$WORK/icons" --out "$SRC/hermes_cli/web_dist")
-python3 -B scripts/prepare-runtime.py --source "$SRC" --node "$NODE" --prepared-icons "$WORK/icons/web/public"
+"$WORK/icons-venv/bin/python" "$SRC/scripts/generate_icons.py" --source "$SRC" --out "$ICONS"
+(cd -- "$SRC" && "$NODE" scripts/build/web.mjs --source "$SRC" --icons "$ICONS" --out "$SRC/hermes_cli/web_dist")
+python3 -B scripts/prepare-runtime.py --source "$SRC" --node "$NODE" --prepared-icons "$ICONS/web/public"
 mkdir -p runtime/tui
 ARCHIVE="hermes-src-$HERMES_VERSION-${HERMES_COMMIT:0:12}.tar.gz"
 tar -C app --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-11-09 00:00:00' -czf "runtime/$ARCHIVE" hermes-src

@@ -58,3 +58,5 @@ fnos-cli --profile home system info
 - [用户与权限](entries/trim-user.md): 查看用户、组、登录设备和当前权限，管理用户，或选择正确的已授权 profile。
 
 自然语言搜图使用 `fnos-cli photos search "海边日落" --ai`，或等价的 `photos magic-search`；参数和结果说明见 `reference/photos.md`。
+
+手动 FPK 安装先执行 `app install-fpk <file> --dry-run --yes`；签名风险需要用户审阅后，以 `--accept-package-risk <fingerprint>` 确认当前包，详见 `reference/app-center.md`。

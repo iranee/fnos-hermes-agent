@@ -397,15 +397,23 @@ def stage(payload, data, commit, tag):
     plain_dir(store)
     target = store / commit
     if os.path.lexists(target):
-        # 已经落盘的同一份源码只校验一遍，不读归档也不重写。
         plain_dir(target)
         root = target / 'src'
-        existing = verify(root, commit, tag)
-        if descriptor(root, existing) != expected:
-            raise RuntimeError('Existing generation has a different receipt; never overwrite it')
-        if read_json(target / 'kernel.json') != expected:
-            raise RuntimeError('Existing generation descriptor mismatch')
-        return root
+        try:
+            existing = verify(root, commit, tag)
+            current = descriptor(root, existing)
+            if read_json(target / 'kernel.json') != current:
+                raise RuntimeError('Existing generation descriptor mismatch')
+        except Exception as error:
+            # 校验不过的旧源码改名留存，不删除，再解出本包源码。
+            aside = store / f'.replaced-{commit[:12]}-{datetime.datetime.now().strftime("%Y%m%d%H%M%S")}-{os.getpid()}'
+            os.rename(target, aside)
+            print(f'[源码落盘] 已有同提交源码未通过校验（{error}），已移到 {aside}，改用本包源码。', file=sys.stderr)
+        else:
+            # 0.23.6-15 及更早的构建把临时目录写进了回执，同一提交的回执会不同；源码校验通过就沿用。
+            if current != expected:
+                print('[源码落盘] 已有同提交源码来自另一次构建，自身校验通过，直接沿用。', file=sys.stderr)
+            return root
     archive = payload / note['archive']
     no_links(archive)
     if not archive.is_file() or archive.stat().st_size != note['size'] or digest(archive) != note['sha256']:

@@ -1,6 +1,6 @@
 ---
 name: cloudflare-tunnel
-description: 用 Cloudflare Tunnel 把 NAS 上的本地 HTTP 服务（Hermes WebApp、Dashboard、用户自建服务）临时或固定地发布到公网。用户提到外网访问、公网链接、trycloudflare、隧道、cloudflared、让手机/外地访问 NAS 服务时使用。
+description: 用 Cloudflare Tunnel 把 NAS 上的本地 HTTP 服务（Hermes WebApp、用户自建服务）临时或固定地发布到公网。用户提到外网访问、公网链接、trycloudflare、隧道、cloudflared、让手机/外地访问 NAS 服务时使用。
 license: MIT
 metadata:
   tags: [cloudflare, tunnel, cloudflared, trycloudflare, 隧道, 外网访问, 公网]
@@ -35,9 +35,9 @@ PY="$HERMES_HOME/venv/bin/python"; [ -x "$PY" ] || PY=python3
 
 ## 开始前必须做的判断
 
-1. 本地目标：端口或完整 URL。常用端口：Hermes WebApp `9120`、Dashboard `9119`，`8642` 是 Gateway 内部接口，不要对外发布。
+1. 本地目标：端口或完整 URL。常用端口：Hermes WebApp `9120`，`8642` 是 Gateway 内部接口，不要对外发布。
 2. 模式：用户说临时/演示/分享/没有域名 → Quick。说固定域名/长期/Webhook → Named，不明确时默认 Quick。
-3. **敏感性**：WebApp 与 Dashboard 没有登录鉴权，发布后任何拿到链接的人都能操作模型与文件。发布这两个端口或任何含管理面板、私密数据、无鉴权写接口的服务前，先向用户说明风险并得到明确同意，详见 `references/security.md`。
+3. **敏感性**：WebApp 没有登录鉴权，发布后任何拿到链接的人都能操作模型与文件。发布该端口或任何含管理面板、私密数据、无鉴权写接口的服务前，先向用户说明风险并得到明确同意，详见 `references/security.md`。
 
 ## 第一次使用：准备二进制
 

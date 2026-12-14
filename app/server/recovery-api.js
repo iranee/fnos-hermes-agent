@@ -5,6 +5,7 @@ const routes = new Map([
   ["/api/backup/status", "GET"], ["/api/backup/list", "GET"], ["/api/backup/details", "GET"],
   ["/api/backup/create", "POST"], ["/api/backup/restore", "POST"],
   ["/api/backup/rebuild", "POST"], ["/api/backup/acknowledge", "POST"], ["/api/backup/delete", "POST"],
+  ["/api/backup/clear", "POST"],
 ]);
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const json = (value, status = 200, headers = {}) => Response.json(value, {
@@ -108,8 +109,9 @@ export function createRecoveryApi({ service, token }) {
         case "/api/backup/restore": result = await service.startRestore(body); break;
         case "/api/backup/rebuild": result = await service.startRebuild(body); break;
         case "/api/backup/acknowledge": result = await service.acknowledge(body); break;
+        case "/api/backup/clear": result = await service.clearRecord(body); break;
       }
-      return json({ ok: true, ...result }, localPath.endsWith("/acknowledge") || localPath.endsWith("/delete") ? 200 : 202);
+      return json({ ok: true, ...result }, ["/acknowledge", "/delete", "/clear"].some(tail => localPath.endsWith(tail)) ? 200 : 202);
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 503;
       return json({ ok: false, error: error.message || "操作失败，请查看任务输出" }, status);

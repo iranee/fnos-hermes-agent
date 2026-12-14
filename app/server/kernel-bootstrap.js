@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { formatKernelVersion } from "./kernel-version.js";
+import { LONG_KERNEL_PROCESS_OPTIONS } from "./kernel-process.js";
 
 const ORIGIN = "https://github.com/NousResearch/hermes-agent.git";
 // Never carried over from a local tree: another checkout's history, and per-machine dependency trees.
@@ -23,10 +24,9 @@ const PINS = ["FNOS_PACKAGE_ROOT", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "H
   "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
 const SOURCE_FILES = ["pm/cli.py", "pm/install.py", "pm/lock.json", "uv.lock", "pyproject.toml",
   "hermes_bootstrap.py", "hermes_cli/source_completion.py", "hermes_cli/_launchers.py",
-  "hermes_cli/source_build.py", "scripts/build/freshness.mjs", "ui-tui/package.json", "web/package.json",
+  "hermes_cli/source_build.py", "scripts/build/freshness.mjs", "ui-tui/package.json",
   "apps/desktop/scripts/build-webapp.mjs"];
-const PRODUCTS = [["tui", "ui-tui/dist", "entry.js"], ["web", "hermes_cli/web_dist", "index.html"],
-  ["webapp", "apps/desktop/dist-webapp", "index.html"]];
+const PRODUCTS = [["tui", "ui-tui/dist", "entry.js"], ["webapp", "apps/desktop/dist-webapp", "index.html"]];
 const PYTHON_HEALTH = String.raw`# fnos-bootstrap-python-health
 import json, os, sqlite3, ssl, sys
 if sys.version_info < (3, 11):
@@ -92,8 +92,7 @@ require(not launcher.is_symlink() and launcher.read_bytes() == expected.encode("
 require(os.access(launcher, os.X_OK), "Source launcher is not executable")
 if phase == "complete":
     from hermes_cli.source_build import source_product_current
-    for product, relative in (("tui", "ui-tui/dist"), ("web", "hermes_cli/web_dist"),
-                              ("webapp", "apps/desktop/dist-webapp")):
+    for product, relative in (("tui", "ui-tui/dist"), ("webapp", "apps/desktop/dist-webapp")):
         require(source_product_current(root, product, root / relative),
                 "Frontend receipt missing, stale or mismatched: " + product)
 print(json.dumps({"schema": 1, "phase": phase, "root": str(root), "python": str(python)}))
@@ -134,23 +133,24 @@ function same(a, b) {
  * (a local-source attempt that fails is emptied and redone by download inside the same generation).
  * complete() runs official config/skills migrations: source fallback is NOT a data rollback.
  */
-export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, retryDelayMs = 3000 }) {
+export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, varDir, runtime, run, retryDelayMs = 3000 }) {
   appDir = absolute(appDir, "APP_DIR");
   dataDir = absolute(dataDir, "DATA_DIR");
+  runtimeDir = absolute(runtimeDir, "RUNTIME_DIR");
   varDir = absolute(varDir, "VAR_DIR");
   if (typeof run !== "function") throw new TypeError("Kernel bootstrap requires an injected run function");
   for (const name of ["resolve", "generation", "environment", "command", "prepareAdapter"]) {
     if (typeof runtime?.[name] !== "function") throw new TypeError(`Kernel runtime requires ${name}()`);
   }
-  const kernels = path.join(dataDir, ".hermes-src"), activeFile = path.join(kernels, "active.json");
-  const bootstrapPython = path.join(dataDir, "venv", "bin", "python");
+  const kernels = path.join(runtimeDir, ".hermes-src"), activeFile = path.join(kernels, "active.json");
+  const bootstrapPython = path.join(runtimeDir, "venv", "bin", "python");
 
   const preparedSelections = new Map();
   function selection() {
     const selected = runtime.resolve(); // Invalid JSON and symlinks must propagate, never fall back.
     const info = optional(activeFile);
     if (info && !info.isFile()) throw new Error("Kernel selection is not a regular file");
-    const packageFile = path.join(dataDir, "packaged-kernels", "active.json");
+    const packageFile = path.join(runtimeDir, "packaged-kernels", "active.json");
     const packageInfo = selected.kind === "package" && selected.root !== path.join(appDir, "hermes-src")
       ? optional(packageFile) : null;
     return { selected, snapshot: runtime.captureSelection?.(), identity: info ? `${info.ino}:${info.mtimeMs}:${readFileSync(activeFile, "utf8")}` : null,
@@ -178,8 +178,8 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
     const result = { ...base };
     for (const key of PINS) delete result[key];
     result.PATH = (result.PATH || "").split(path.delimiter).filter(dir => dir &&
-      dir !== path.join(dataDir, "venv", "bin") && !dir.startsWith(kernels + path.sep)).join(path.delimiter);
-    for (const key of ["APP_DIR", "DATA_DIR", "VAR_DIR", "HOME", "USERPROFILE", "HERMES_HOME",
+      dir !== path.join(runtimeDir, "venv", "bin") && !dir.startsWith(kernels + path.sep)).join(path.delimiter);
+    for (const key of ["APP_DIR", "DATA_DIR", "RUNTIME_DIR", "VAR_DIR", "HOME", "USERPROFILE", "HERMES_HOME",
       "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]) result[key] = base[key];
     Object.assign(result, { GIT_TERMINAL_PROMPT: "0", PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1",
       PYTHONIOENCODING: "utf-8", FNOS_KERNEL_ID: selected.id, FNOS_KERNEL_ROOT: selected.root });
@@ -191,7 +191,7 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
     const check = () => {
       signal?.throwIfAborted();
       guard(initial);
-      for (const dir of [dataDir, kernels, path.dirname(selected.root), selected.root]) directory(dir);
+      for (const dir of [dataDir, runtimeDir, kernels, path.dirname(selected.root), selected.root]) directory(dir);
       for (const name of [".git", ".hermes"]) {
         const dir = path.join(selected.root, name);
         if (optional(dir)) directory(dir);
@@ -201,7 +201,7 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
     // still goes to the caller. PM/completion omit the label and stream their human progress.
     // runKernelProcess errors contain no output: retain at most 64 KiB / 200 recent lines
     // per command for failure replay, independently of the runner's 8 MiB parsing budget.
-    async function exec(executable, args, timeoutMs = 120000, internal = "") {
+    async function exec(executable, args, timeoutMs = 120000, internal = "", executionOptions = {}) {
       check();
       const recent = [];
       let bytes = 0, omitted = false;
@@ -220,7 +220,7 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
       try {
         result = await run(executable, args, { cwd: selected.root,
           env: environment(selected, prepareEnvironment ? prepareEnvironment(childEnv) : childEnv), signal,
-          timeoutMs, onLine: internal ? remember : log, maxBuffer: 8 * 1024 * 1024 });
+          timeoutMs, ...executionOptions, onLine: internal ? remember : log, maxBuffer: 8 * 1024 * 1024 });
         check();
         if (!result || result.code !== 0 || typeof result.stdout !== "string" || typeof result.stderr !== "string") {
           throw new Error(`Invalid/failed subprocess result: ${executable} (code ${result?.code})`);
@@ -240,7 +240,7 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
             const code = error?.code ? `；错误码：${error.code}` : "";
             const exit = Number.isInteger(error?.exitCode) ? `；退出码：${error.exitCode}` : "";
             log(`${internal}失败（目录：${selected.root}）：${error?.message || error}${code}${exit}`, "stderr");
-            if (omitted) log("诊断输出较多，仅保留最近 64 KiB / 200 行以内的输出", "stderr");
+            if (omitted) log("诊断输出较多，仅保留最近 64 KB / 200 行以内的输出", "stderr");
             for (const { text, stream } of recent) log(text, stream);
           } catch { /* A failed logger must not replace timeout, cancellation or safety errors. */ }
         }
@@ -259,7 +259,8 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
         checkout: "写入已下载的官方源码", status: "核对源码目录是否干净",
       }[operation];
       return exec("git", ["--no-optional-locks", "-C", selected.root,
-        ...config.flatMap(item => ["-c", item]), ...args], timeoutMs, `${purpose}（Git ${operation}）`);
+        ...config.flatMap(item => ["-c", item]), ...args], timeoutMs, `${purpose}（Git ${operation}）`,
+        operation === "fetch" ? LONG_KERNEL_PROCESS_OPTIONS : {});
     };
     return { check, exec, git, log };
   }
@@ -423,8 +424,6 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
     if (modelResult.ok !== true || !Object.hasOwn(modelResult, "revision")) throw new Error("Model-config helper acceptance failed");
     const web = json(await invoke(["--home", dataDir, "check"], "webapp-control", "检查网页应用是否就绪"), "WebApp helper response");
     if (web.ok !== true || web.result?.ready !== true) throw new Error("WebApp helper acceptance failed");
-    const dashboard = json(await invoke(["--home", dataDir, "dashboard-settings"], "webapp-control", "检查控制面板网页资源"), "Dashboard helper response");
-    if (dashboard.ok !== true || dashboard.result?.assets_ready !== true) throw new Error("Dashboard helper acceptance failed");
     const after = await identity(ctx, selected, before.commit);
     if (after.tree !== before.tree || after.branch !== before.branch) throw new Error("Git tree/branch changed during acceptance");
     stamp(selected.root, before);
@@ -554,7 +553,7 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
       throw new Error("Bootstrap requires the package selection with no active source, or a selection whose source is gone");
     }
     const pinned = baseline(initial.selected, options.log);
-    directory(dataDir);
+    directory(dataDir); directory(runtimeDir);
     if (!optional(kernels)) {
       try { mkdirSync(kernels); } catch (error) { if (error.code !== "EEXIST") throw error; }
     }
@@ -589,8 +588,13 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
     await ctx.git(["config", "--local", "branch.release.merge", "refs/heads/release"]);
     const checked = await identity(ctx, selected, pinned.commit);
     if (checked.tree !== tree || checked.branch !== "release") throw new Error("Checked out release tree does not match FETCH_HEAD");
+    const accelerated = Boolean(environment(selected, options.env).FNOS_GITHUB_ACCELERATOR);
+    ctx.log(`正在${accelerated ? "通过加速地址" : "按当前网络设置"}预取依赖并估算下载耗时；已完成文件和可续传分段继续使用官方缓存`);
+    await ctx.exec(bootstrapPython, ["-B", path.join(appDir, "server", "github-prefetch.py"), "--source", selected.root,
+      ...(accelerated ? [] : ["--direct"])], undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
     ctx.log("源码版本与完整性核对通过，正在通过官方安装器安装隔离运行环境及依赖；下载和安装进度如下");
-    await ctx.exec(bootstrapPython, ["-B", "-m", "pm.cli", "install"], 30 * 60 * 1000);
+    ctx.log("本步骤硬上限为 6 小时，连续 30 分钟无标准输出或错误输出将停止；停止时不主动清理已有下载缓存，能否续传取决于具体下载工具");
+    await ctx.exec(bootstrapPython, ["-B", "-m", "pm.cli", "install"], undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
     ctx.log("隔离运行环境安装步骤完成，正在核验依赖、启动器与源码一致性");
     const actual = source(selected);
     await probe(ctx, actual, "pm");
@@ -607,7 +611,9 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
     const before = await identity(ctx, actual);
     await probe(ctx, actual, "pm");
     ctx.log("构建前检查通过，正在通过官方流程构建终端和网页界面，并同步配置与技能（可能执行数据迁移，需保持维护窗口）；官方进度如下");
-    await ctx.exec(bootstrapPython, ["-I", "-B", path.join(actual.root, "hermes_cli", "source_completion.py"), "--source", actual.root], 30 * 60 * 1000);
+    ctx.log("本步骤硬上限为 6 小时，连续 30 分钟无标准输出或错误输出将停止；停止时不主动清理已有下载缓存，能否续传取决于具体下载工具");
+    await ctx.exec(bootstrapPython, ["-I", "-B", path.join(actual.root, "hermes_cli", "source_completion.py"), "--source", actual.root],
+      undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
     ctx.log("终端、网页界面及配置与技能同步步骤完成，正在核对构建结果");
     await identity(ctx, actual, before.commit);
     return acceptance(ctx, actual);
@@ -621,6 +627,21 @@ export function createKernelBootstrap({ appDir, dataDir, varDir, runtime, run, r
   async function prepareUpdate(selected, options = {}) {
     const { actual, initial } = candidate(selected), ctx = job(initial, actual, options);
     await ignoreFileMode(ctx);
+    const accelerated = Boolean(environment(actual, options.env).FNOS_GITHUB_ACCELERATOR);
+    if (!/^[a-f0-9]{40}$/.test(options.targetSha || "")) {
+      if (accelerated) throw new Error("加速预取缺少已确认的目标提交");
+      ctx.log("下载总量暂无法确认，交由官方更新流程处理；耗时仍在估算中");
+      return;
+    }
+    const origin = (await ctx.git(["remote", "get-url", "origin"])).trim();
+    if (origin !== ORIGIN) {
+      if (accelerated) throw new Error("源码仓库不是官方地址，未执行加速预取");
+      ctx.log("源码地址不适用依赖预取，交由官方更新流程处理；耗时仍在估算中");
+      return;
+    }
+    ctx.log("正在预取目标版本的依赖并估算下载耗时；仅使用已确认提交的依赖锁，不修改当前源码");
+    await ctx.exec(bootstrapPython, ["-B", path.join(appDir, "server", "github-prefetch.py"), "--source", actual.root,
+      "--revision", options.targetSha, ...(accelerated ? [] : ["--direct"])], undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
   }
   async function diagnose(purpose, action, options) {
     try { return await action(); }

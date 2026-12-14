@@ -64,9 +64,12 @@ def parts(name):
 
 
 def detect_prefix(names):
-    # Match the official single-wrapper rule, not os.path.commonprefix.
-    first = {n.split("/")[0] for n in names if not n.endswith("/") and "/" in n}
-    return next(iter(first)) + "/" if len(first) == 1 and first <= {"hermes", ".hermes"} else ""
+    first = {n.split("/")[0] for n in names if not n.endswith("/") and not n.startswith("_external/")}
+    if first & {"hermes", ".hermes"}:
+        if len(first) != 1:
+            raise ValueError("备份混用了 Hermes 包装目录与平铺资料，无法确定唯一恢复位置")
+        return next(iter(first)) + "/"
+    return ""
 
 
 def mapped(name, prefix):
@@ -75,7 +78,19 @@ def mapped(name, prefix):
     return name[len(prefix):] if prefix and name.startswith(prefix) else name
 
 
-def excluded(relative, extra=()):
+def excluded(relative, extra=(), user_layout=False):
+    if user_layout:
+        lowered = relative.casefold().split("/")
+        roots = {"tools", "installs", ".hermes-src", "packaged-kernels", ".backup-state", ".monitor_token",
+                 "venv", ".venv", "python", "node", "bin", ".uv-cache", "hermes-src", "hermes-agent",
+                 "runtime", ".runtime", "source", "kernels", ".hermes-current"}
+        base = 2 if len(lowered) >= 3 and lowered[0] == "profiles" else 0
+        root_entry = lowered[base]
+        # The kernel's package downloads: hard-linked into installs/, so they can never be restored over.
+        downloads = root_entry == "cache" and lowered[base + 1:base + 2] in (["uv"], ["pnpm"], ["partials"])
+        if root_entry in roots or downloads or lowered[-1] in {".backup.lock", "gateway.pid", "cron.pid", "gateway.lock", "processes.json", "gateway_state.json"} or lowered[-1].endswith((".db-wal", ".db-shm", ".db-journal")):
+            return True
+        return any(relative.casefold() == x.casefold() or relative.casefold().startswith(x.casefold() + "/") for x in extra)
     p = parts(relative)
     lowered = [s.casefold() for s in p]
     if lowered[0] in {"portal-recovery", "lost+found"}:
@@ -210,7 +225,7 @@ def inspect_archive(spec, output=None):
             if key in targets:
                 raise ValueError("duplicate final target")
             targets[key] = m.is_dir()
-            if not m.is_dir() and not excluded(rel, extra):
+            if not m.is_dir() and not excluded(rel, extra, spec.get("userLayout", False)):
                 if not snapshot:
                     no_links(root / rel, root)
                 retained.append((m, rel))
@@ -221,13 +236,9 @@ def inspect_archive(spec, output=None):
                     raise ValueError("file/directory final-target collision")
         if not spec.get("snapshot") and not any(Path(rel).name in {"config.yaml", ".env", "state.db"} for _, rel in retained):
             raise ValueError("not a usable Hermes backup after filtering")
-        # Do not turn a local `_external` directory into a legacy external entry.
-        preserve_prefix = prefix if any(rel.startswith("_external/") for _, rel in retained) else ""
-        def output_name(member, rel):
-            return member.filename if member.filename.startswith("_external/") else preserve_prefix + rel
-        out_prefix = detect_prefix([output_name(m, rel) for m, rel in retained])
-        if not snapshot and any(mapped(output_name(m, rel), out_prefix) != rel for m, rel in retained):
-            raise ValueError("ambiguous prefix after filtering")
+        # HOME 与 HERMES_HOME 相同；统一包装最终相对路径，避免官方再次猜测旧包前缀。
+        def output_name(rel):
+            return "hermes/" + rel
         if output:
             out = Path(output)
             state = Path(spec["stateDir"]).resolve(strict=True)
@@ -249,7 +260,7 @@ def inspect_archive(spec, output=None):
                     h.update(chunk)
             if count != m.file_size:
                 raise ValueError("truncated member")
-            if not spec.get("snapshot") and Path(mapped(m.filename, prefix)).name == ".env" and not excluded(mapped(m.filename, prefix), extra):
+            if not spec.get("snapshot") and Path(mapped(m.filename, prefix)).name == ".env" and not excluded(mapped(m.filename, prefix), extra, spec.get("userLayout", False)):
                 if m.file_size > 1024 * 1024:
                     raise ValueError("dotenv too large to validate source pointers")
                 data = z.read(m)
@@ -264,7 +275,7 @@ def inspect_archive(spec, output=None):
                 with os.fdopen(fd, "w+b") as raw:
                     with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as outzip:
                         for m, rel in retained:
-                            info = zipfile.ZipInfo(output_name(m, rel), m.date_time)
+                            info = zipfile.ZipInfo(output_name(rel), m.date_time)
                             info.compress_type = zipfile.ZIP_DEFLATED
                             info.external_attr = (stat.S_IFREG | 0o600) << 16
                             copied = hashlib.sha256()
@@ -344,7 +355,7 @@ def create_archive(spec):
             for entry in sorted(entries, key=lambda entry: os.path.normcase(entry.name)):
                 file = Path(entry.path)
                 rel = file.relative_to(root).as_posix()
-                if file in sidecars or excluded(rel, extra):
+                if file in sidecars or excluded(rel, extra, spec.get("userLayout", False)):
                     continue
                 try:
                     s = entry.stat(follow_symlinks=False)

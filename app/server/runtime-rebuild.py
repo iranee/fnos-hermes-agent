@@ -44,7 +44,7 @@ def digest(file):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def pm_interpreter_link(file, root):
+def pm_interpreter_link(file, root, hermes=None):
     if root.name != 'installs':
         return False
     relative = file.relative_to(root).as_posix()
@@ -55,6 +55,14 @@ def pm_interpreter_link(file, root):
     data, current, seen = root.parent, file, set()
     base = r'(?:tools/python-[^/]+|python/cpython-[^/]+)/bin/' + interpreter
     for _ in range(32):
+        # PM still names its base interpreter through HERMES_HOME/tools. Only the
+        # caller-provided, verified alias may translate that spelling into runtime.
+        if hermes is not None and hermes != data and current.is_relative_to(hermes/'tools'):
+            try:
+                pm_aliases(hermes, data)
+            except (OSError, RuntimeError):
+                return False
+            current = data/'tools'/current.relative_to(hermes/'tools')
         if current in seen or not current.is_relative_to(data):
             return False
         seen.add(current)
@@ -81,7 +89,7 @@ def pm_interpreter_link(file, root):
     return False
 
 
-def private_tree(root):
+def private_tree(root, hermes=None):
     plain(root, missing=True)
     if not root.exists():
         return
@@ -95,7 +103,7 @@ def private_tree(root):
                     target = p.resolve(strict=True)
                 except (OSError, RuntimeError) as error:
                     raise RuntimeError(f'私有依赖路径链接无效：{p}') from error
-                if not target.is_relative_to(root.resolve()) and not pm_interpreter_link(p, root):
+                if not target.is_relative_to(root.resolve()) and not pm_interpreter_link(p, root, hermes):
                     raise RuntimeError(f'私有依赖路径链接越界：{p}')
             elif p.stat().st_dev != device or os.path.ismount(p):
                 raise RuntimeError(f'私有依赖目录包含嵌套挂载：{p}')
@@ -178,34 +186,51 @@ def pm_dependencies(uv, target, source, data, env, index):
 PM_VERIFY = r'''
 import shlex, sys
 from pathlib import Path
-root, data = map(Path, sys.argv[1:])
+root, runtime = (Path(value).resolve(strict=True) for value in sys.argv[1:])
 sys.path.insert(0, str(root))
 from pm import paths
 from pm.install import venv_is_current
 from pm.environments import selected_venv, project_python
 from hermes_cli._launchers import ensure_install_launchers, resolve_store_python, _launcher_script
-assert paths.store_root().resolve().is_relative_to(data), 'PM store escaped DATA'
-assert selected_venv(root).resolve().is_relative_to(data), 'PM venv escaped DATA'
-assert venv_is_current(project_root=root) and project_python(root).is_file()
+def private(value):
+    resolved = Path(value).resolve(strict=True)
+    assert resolved != runtime and resolved.is_relative_to(runtime), 'PM dependency escaped RUNTIME'
+    return resolved
+private(paths.store_root())
+private(selected_venv(root))
+assert venv_is_current(project_root=root) and private(project_python(root)).is_file()
 assert ensure_install_launchers(root, root/'.hermes/bin'), 'PM launcher publication failed'
 python = resolve_store_python(root)
-assert python and python.resolve().is_relative_to(data), 'PM interpreter escaped DATA'
+assert python and private(python).is_file(), 'PM interpreter escaped RUNTIME'
 expected = '#!/bin/sh\nexec ' + shlex.join([str(python), '-I', '-c', _launcher_script('hermes', root, None)]) + ' "$@"\n'
 assert (root/'.hermes/bin/hermes').read_text() == expected, 'PM launcher still contains old paths'
 '''
 
 
+def pm_aliases(hermes, runtime):
+    if hermes == runtime:  # Compatibility with existing single-root callers.
+        return
+    for name in ('tools', 'installs'):
+        alias, target = hermes/name, runtime/name
+        plain(target)
+        if not alias.is_symlink() or alias.resolve(strict=True) != target.resolve(strict=True):
+            raise RuntimeError(f'PM 需要用户目录中的受控链接：{alias} -> {target}')
+
+
 def rebuild(source, kind, env=None):
     supplied = dict(os.environ if env is None else env)
-    app, data, var = (Path(supplied[k]) for k in ('APP_DIR', 'DATA_DIR', 'VAR_DIR'))
-    for directory in (app, data, var):
+    app, hermes, var = (Path(supplied[k]) for k in ('APP_DIR', 'DATA_DIR', 'VAR_DIR'))
+    data = Path(supplied.get('RUNTIME_DIR', supplied['DATA_DIR']))
+    for directory in (app, hermes, data, var):
         if not directory.is_absolute():
-            raise RuntimeError('APP/DATA/VAR 必须是绝对目录')
+            raise RuntimeError('APP/DATA/RUNTIME/VAR 必须是绝对目录')
         plain(directory, missing=True)
     source = Path(source)
     plain(source)
     if source == data or not any(source.is_relative_to(home) for home in (data, app/'hermes-src')):
-        raise RuntimeError('源码不在本机数据目录或安装目录里，不会用它重建')
+        raise RuntimeError('源码不在本机运行目录或安装目录里，不会用它重建')
+    if kind == 'source':
+        pm_aliases(hermes, data)
     for name in ('hermes_cli/main.py', 'pyproject.toml', 'uv.lock'):
         file = source/name
         plain(file.parent)
@@ -221,13 +246,16 @@ def rebuild(source, kind, env=None):
                 raise RuntimeError(f'源码版本/lock 必须是独立普通文件：{file}')
             inputs.append(file)
     hashes = {p: digest(p) for p in inputs}
-    for root in (data, var):
+    for root in (hermes, data, var):
         plain(root, missing=True)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name in ('python', 'bin', '.uv-cache', 'tools', 'installs', '.hermes'):
-        private_tree(data/name)
+        private_tree(data/name, hermes)
     env = {k: v for k, v in supplied.items() if k in ('PATH', 'LD_LIBRARY_PATH', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY')}
-    env.update(APP_DIR=str(app), DATA_DIR=str(data), VAR_DIR=str(var), HOME=str(data), HERMES_HOME=str(data),
+    env.update(APP_DIR=str(app), DATA_DIR=str(hermes), RUNTIME_DIR=str(data), VAR_DIR=str(var),
+               HOME=str(hermes), USERPROFILE=str(hermes), HERMES_HOME=str(hermes),
+               XDG_CONFIG_HOME=str(hermes/'.config'), XDG_CACHE_HOME=str(hermes/'.cache'),
+               XDG_DATA_HOME=str(hermes/'.local/share'), XDG_STATE_HOME=str(hermes/'.local/state'),
                PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1', UV_PYTHON_INSTALL_DIR=str(data/'python'),
                UV_CACHE_DIR=str(data/'.uv-cache'), UV_PYTHON_BIN_DIR=str(data/'bin'),
                UV_PROJECT_ENVIRONMENT=str(data/'venv'), UV_NO_CONFIG='1')
@@ -253,7 +281,7 @@ def rebuild(source, kind, env=None):
         python = execute(find, env, data, capture=True).stdout.strip()
     python = Path(python).resolve(strict=True)
     if not python.is_relative_to(data/'python'):
-        raise RuntimeError('基础 Python 不在私有 DATA/python 中')
+        raise RuntimeError('基础 Python 不在私有 RUNTIME/python 中')
     plain(python.parent)
     execute([python, '-I', '-B', '-c', 'import ssl, sqlite3; assert sqlite3.connect(":memory:").execute("select json_valid(\'{}\')").fetchone() == (1,)'], env, data)
     venv = data/'venv'
@@ -270,7 +298,9 @@ def rebuild(source, kind, env=None):
             target = venv/'bin/python3'
             pm_dependencies(uv, target, source, data, env, supplied.get('HERMES_PYPI_INDEX', PYPI_INDEX))
             # The entry the update page builds a kernel with; it runs inside the package manager's own runtime.
+            pm_aliases(hermes, data)
             execute([target, '-B', '-m', 'pm.cli', 'install'], env, source)
+            pm_aliases(hermes, data)
             execute([target, '-I', '-B', '-c', PM_VERIFY, source, data], env, data)
         elif kind == 'package':
             target = venv/'bin/python3'

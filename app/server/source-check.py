@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import threading
@@ -360,6 +361,48 @@ def _hold_rollback(result):
         result.update(updateAvailable=False, behind=0, held="rollback", rollback=False, commits=[])
 
 
+# Upstream's stable shape: the major stops at three digits so the old CalVer tags (v2026.7.20) never count.
+STABLE_TAG = re.compile(r"v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
+
+
+def _target_version(source, root, result):
+    """Name main's targetSha the way upstream names a checkout: <latest release it contains>+<commits since>.
+
+    Unknown stays absent. A release the target does not contain is never used as its base.
+    """
+    target = result.get("targetSha")
+    if result.get("channel") or not source._is_full_sha(target):
+        return
+    try:
+        git = source._installed_git("git")
+        found = None
+        if source._git_stdout(["show", "-s", "--format=%ct", target + "^{commit}"], cwd=root, git=git):
+            tags = source._git_stdout(["tag", "--merged", target, "--list", "v[0-9]*"], cwd=root, git=git) or ""
+            releases = [tag[1:] for tag in tags.split() if STABLE_TAG.fullmatch(tag)]
+            if releases:
+                base = max(releases, key=lambda value: tuple(int(part) for part in value.split(".")))
+                count = source._git_stdout(["rev-list", "--count", f"v{base}..{target}"], cwd=root, git=git)
+                if count and count.isdigit():
+                    found = base, int(count)
+        else:
+            match = source._GITHUB_ORIGIN.fullmatch(source._git_stdout(["remote", "get-url", "origin"], cwd=root, git=git) or "")
+            repository = match[1] if match else source.OFFICIAL_REPOSITORY
+            release = json.loads(source._request(f"{API_ORIGIN}/repos/{repository}/releases/latest"))
+            tag = release.get("tag_name")
+            if release.get("draft") is False and release.get("prerelease") is False \
+                    and isinstance(tag, str) and STABLE_TAG.fullmatch(tag):
+                # Reversed on purpose: a release inside the target has nothing ahead, so GitHub returns
+                # no commits or patches, only how far the target is past it.
+                compared = json.loads(source._request(f"{API_ORIGIN}/repos/{repository}/compare/{target}...{tag}"))
+                distance = compared.get("behind_by")
+                if compared.get("ahead_by") == 0 and type(distance) is int and distance >= 0:
+                    found = tag[1:], distance
+        if found:
+            result["targetVersion"] = f"{found[0]}+{found[1]}" if found[1] else found[0]
+    except Exception:
+        pass
+
+
 BOOTSTRAP_BRANCH = "release"
 
 
@@ -417,6 +460,7 @@ def main():
         if result.get("supported") is True and not result.get("error"):
             with contextlib.redirect_stdout(_Discard()), contextlib.redirect_stderr(_Discard()):
                 _commit_times(source, root, result)
+                _target_version(source, root, result)
             _hold_rollback(result)
         result["githubQuota"] = quota.snapshot()
     except (Exception, SystemExit) as exc:

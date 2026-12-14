@@ -6,6 +6,7 @@ import { gunzipSync, inflateSync, brotliDecompressSync } from "node:zlib";
 import { createTransport, createBridge, proxyError, aborted, validHost, validPort, targetURL,
   validateNoProxy, DEFAULT_NO_PROXY, normalizeRequestOptions, networkEvent } from "./network-proxy-transport.js";
 import { diagnoseNetwork } from "./network-diagnostics.js";
+import { createGitHubAccelerator } from "./github-accelerator.js";
 
 const CONFIG_NAME = "fnos-network-proxy.json";
 const OWNER = "fnos-hermes-network-proxy";
@@ -121,6 +122,7 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
   appDir = absolute(appDir, "appDir"); dataDir = absolute(dataDir, "dataDir");
   const defaults = { ...env };
   const configFile = path.join(dataDir, CONFIG_NAME);
+  const githubAccelerator = createGitHubAccelerator({ dataDir, fetch: fetchResponse });
   let recentRoute = null;
   const events = local => value => {
     const event = networkEvent(value);
@@ -342,6 +344,7 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
     if (typeof callback !== "function") throw proxyError("NP_CALLBACK", "A job callback is required");
     if (signal?.aborted) throw aborted();
     const state = load();
+    const acceleration = githubAccelerator.status();
     baseEnv = { ...(baseEnv ?? defaults) };
     let bridge, transport;
     try {
@@ -357,11 +360,12 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
         if (!active || signal?.aborted) throw aborted();
         const next = { ...nextBaseEnv };
         if (bridge) inspectEnvironment(next);
-        return environment(next, state, bridge?.url);
+        return githubAccelerator.environment(environment(next, state, bridge?.url), acceleration);
       };
       const effectiveEnv = prepareEnvironment(baseEnv); // Recheck after potentially slow upstream preflight.
       const metadata = Object.freeze({ scope, mode: bridge ? "proxy" : "direct",
         reason: bridge ? "enabled" : state ? "disabled" : "not-configured", proxy: Object.freeze(publicState(state)),
+        githubAccelerator: Object.freeze({ enabled: acceleration.enabled, url: acceleration.url, gitEnabled: acceleration.gitEnabled }),
         bridgeUrl: bridge?.url || null, configFile, dotenvPolicy: bridge ? "reject-proxy-definitions" : "not-applied", signal,
         prepareEnvironment, diagnose: ({ signal: diagnosticSignal } = {}) => {
           if (!active || signal?.aborted) throw aborted();
@@ -414,7 +418,7 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
     options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) controller.abort();
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-    const transport = createTransport(state, { signal: controller.signal, timeoutMs, onEvent: events() });
+    const transport = createTransport(state, { signal: controller.signal, timeoutMs, onEvent: events(options.onEvent) });
     try { return await callback(transport, controller.signal); }
     catch (error) {
       if (timedOut) throw proxyError("NP_TIMEOUT", "Network proxy operation timed out");
@@ -514,5 +518,5 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
       }
     });
   }
-  return Object.freeze({ status, save, setEnabled, test, diagnose, withEnvironment, requestJson, fetch: fetchResponse, openTelegramProxy });
+  return Object.freeze({ status, save, setEnabled, test, diagnose, withEnvironment, requestJson, fetch: fetchResponse, openTelegramProxy, githubAccelerator });
 }

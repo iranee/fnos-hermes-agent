@@ -51,7 +51,7 @@ try {
   // fnos-proxy is application-scoped, not a native/profile command. It needs
   // only the private service socket, including when the selected kernel is broken.
   const runtime = ["fnos-proxy", "fnos-backup"].includes(args[0]) ? null : createKernelRuntime({
-    appDir: process.env.APP_DIR, dataDir: process.env.DATA_DIR, varDir: process.env.VAR_DIR,
+    appDir: process.env.APP_DIR, dataDir: process.env.DATA_DIR, runtimeDir: process.env.RUNTIME_DIR, varDir: process.env.VAR_DIR,
   });
   if (args[0] !== "update" && prefixedUpdate(args)) {
     throw new Error("fnOS managed update does not support global/profile options before update; use hermes update directly through service coordination");

@@ -20,25 +20,39 @@ const DEFAULT_PROTECTED = [".monitor_token", "monitor.token", "dashboard.token",
   "source-selection.json", "runtime-selection.json", "install-stamp.json", ".backup-state"];
 const inside = (root, file) => { const rel = path.relative(root, file); return !rel || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel)); };
 const basename = backupName;
-async function sha256(file) {
-  const hash = createHash("sha256");
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  return hash.digest("hex");
+const sameArchive = (a, b) => a?.isFile() && b?.isFile() && a.nlink === 1 && b.nlink === 1 &&
+  ["dev", "ino", "size", "mtimeMs", "ctimeMs"].every(key => a[key] === b[key]);
+async function sha256(file, expected = fs.lstatSync(file)) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    if (!sameArchive(expected, fs.fstatSync(fd))) throw fail("archive-changed", "备份文件已被替换");
+    const hash = createHash("sha256");
+    for await (const chunk of fs.createReadStream(file, { fd, autoClose: false })) hash.update(chunk);
+    if (!sameArchive(expected, fs.fstatSync(fd)) || !sameArchive(expected, fs.lstatSync(file))) {
+      throw fail("archive-changed", "校验期间备份文件发生变化");
+    }
+    return hash.digest("hex");
+  } finally { fs.closeSync(fd); }
 }
 const copy = value => JSON.parse(JSON.stringify(value));
+const sizeText = n => n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(2)} GB` :
+  n >= 2 ** 20 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`;
+// 普通备份不碰正在用的资料，不暂停服务，被打断后也没有需要核查的现场。
+const keepsServices = kind => kind === "backup";
+const interruptedNote = (when = "") => `${when}备份被中断，没有生成备份；服务不受影响，可以重新备份`;
 
 /**
  * Service-only API; no HTTP routes or shared-storage implementation.
  * updateBusy must be a synchronous reservation probe. The update coordinator
  * must reciprocally check busy()/status().recoveryRequired before reserving its
  * slot (same event-loop turn), or share this stateDir lock across processes.
- * maintenance.pause() owns idle checking and stopping Gateway/Dashboard;
+ * maintenance.pause() owns idle checking and stopping Gateway;
  * resume(null) releases its internal reservation WITHOUT starting services.
  */
-export function createBackupRestore({ runtime, maintenance, dataDir, storage, recovery,
+export function createBackupRestore({ runtime, maintenance, dataDir, storage, recovery, userLayout = false,
   run = runKernelProcess, updateBusy = () => false, stopping = () => false,
   readWebappEnabled, log = () => {}, protectedPaths = [],
-  inventory = createRecoveryInventory({ dataDir, storage, protectedPaths }) }) {
+  inventory = createRecoveryInventory({ dataDir, storage, protectedPaths, userLayout }) }) {
   if (typeof dataDir !== "string" || !path.isAbsolute(dataDir)) throw new TypeError("dataDir must be absolute");
   dataDir = path.resolve(dataDir);
   const protectedSet = new Set(DEFAULT_PROTECTED);
@@ -86,9 +100,11 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     const saved = readJSON(file), j = saved?.job;
     if (saved.schema !== 1 || saved.owner !== OWNER ||
         j !== null && (!j || typeof j.id !== "string" || !/^[a-f0-9-]{36}$/.test(j.id) ||
-        !["backup", "restore", "rebuild"].includes(j.kind) || !["running", "succeeded", "failed", "interrupted"].includes(j.state) ||
+        !["backup", "restore", "rebuild", "migrate", "cleanup-legacy"].includes(j.kind) || !["running", "succeeded", "failed", "interrupted"].includes(j.state) ||
         typeof j.recoveryRequired !== "boolean" || typeof j.stage !== "string" || !Number.isFinite(j.startedAt) ||
         !["output", "message", "error"].every(k => typeof j[k] === "string"))) throw fail("state-invalid");
+    // 早先测试版留下的迁移、删除旧资料记录已无对应功能，当作没有记录。
+    if (["migrate", "cleanup-legacy"].includes(j?.kind)) saved.job = null;
     return saved;
   }
   function load() {
@@ -156,10 +172,9 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
         try {
           load();
           if (job?.state === "running") {
-            // 普通备份不停服务也不改私有数据，被打断后没有需要核查的东西。
-            const hot = job.kind === "backup";
+            const hot = keepsServices(job.kind);
             Object.assign(job, { state: "interrupted", stage: "interrupted", finishedAt: Date.now(), recoveryRequired: !hot,
-              error: hot ? "上次备份被中断，没有生成备份；服务不受影响，可以重新备份" :
+              error: hot ? interruptedNote("上次") :
                 "上次操作未完成；服务启动保持阻断，请重试恢复、重建或明确确认", errorCode: "interrupted" });
             save();
           }
@@ -175,12 +190,40 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     const reservation = reserved && localProbe === "live" ? reserved.owner : null;
     const recoveryRequired = Boolean(persistenceFault || job?.recoveryRequired || ["unknown", "stale"].includes(probe) || (!active && probe === "live" && !reservation));
     // 本实例正在跑的普通备份：占着备份锁，但服务照常运行。
-    const hotBackup = Boolean(active) && job?.kind === "backup" && job.state === "running";
+    const hotBackup = Boolean(active) && keepsServices(job?.kind) && job.state === "running";
     return { storage: storageStatus(), job: job ? copy(job) : null,
       busy: Boolean(active) || ["live", "unknown"].includes(probe), recoveryRequired, reservation, hotBackup,
       stopping: stopped || stopping(), lockState: probe, persistenceError: persistenceFault || storageFault || null };
   }
-  function status() { return { ...maintenanceStatus(), runtime: runtimeStatus() }; }
+  function backupContext() {
+    return { dataDir, source: sourceIdentity() };
+  }
+  function verifiedBackupStatus() {
+    try {
+      const file = path.join(authorityDir, "verified-backup.json");
+      if (!optional(file)) return { available: false, reason: "请先在当前资料位置完成一次备份" };
+      const saved = readJSON(file);
+      if (saved.schema !== 1 || saved.owner !== OWNER || !HASH.test(saved.fingerprint || "") ||
+          !Number.isFinite(saved.completedAt) || JSON.stringify(saved.context) !== JSON.stringify(backupContext())) {
+        return { available: false, reason: "资料位置或内核版本已变化，请重新备份" };
+      }
+      basename(saved.name);
+      return { available: true, name: saved.name, completedAt: saved.completedAt, reason: "" };
+    } catch { return { available: false, reason: "备份凭据无法核实，请重新备份" }; }
+  }
+  async function requireVerifiedBackup() {
+    locations();
+    const summary = verifiedBackupStatus();
+    if (!summary.available) throw fail("verified-backup-required", summary.reason);
+    const saved = readJSON(path.join(authorityDir, "verified-backup.json"));
+    const file = archivePath(saved.name), stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || (await metadata(file, saved.name, stat))?.sha256 !== saved.fingerprint ||
+        JSON.stringify(saved.context) !== JSON.stringify(backupContext())) {
+      throw fail("verified-backup-invalid", "备份文件已变化或无法校验，请重新完成备份");
+    }
+    return saved;
+  }
+  function status() { return { ...maintenanceStatus(), runtime: runtimeStatus(), verifiedBackup: verifiedBackupStatus() }; }
   function checkSignal(ctx) {
     if (stopped || stopping() || ctx.controller.signal.aborted) throw fail("interrupted", "操作已中断，服务不会自动启动");
   }
@@ -239,21 +282,27 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     } else throw fail("kernel-command-unsupported", "无法安全适配当前官方内核命令，请先重建匹配源码");
     c.env = { ...c.env, PYTHONPATH: [HERE, c.env?.PYTHONPATH].filter(Boolean).join(path.delimiter),
       HOME: dataDir, USERPROFILE: dataDir, HERMES_HOME: dataDir,
-      PYTHONDONTWRITEBYTECODE: "1", FNOS_BACKUP_PROTECTED_PATHS: JSON.stringify([...protectedSet]) };
+      PYTHONDONTWRITEBYTECODE: "1", FNOS_BACKUP_USER_LAYOUT: userLayout ? "1" : "0",
+      FNOS_BACKUP_PROTECTED_PATHS: JSON.stringify([...protectedSet]) };
     return c;
   }
   async function helper(ctx, operation, spec) {
     checkSignal(ctx);
     const request = path.join(paths.stateDir, `backup-${randomUUID()}.request`);
-    saveJSON(request, { dataDir, stateDir: paths.stateDir, protectedPaths: [...protectedSet], ...spec }, true);
-    let stdout = "";
+    saveJSON(request, { dataDir, stateDir: paths.stateDir, protectedPaths: [...protectedSet], userLayout, ...spec }, true);
+    let stdout = "", detail = "";
     try {
       // Isolated system Python; NEVER runtime.command(), PYTHONPATH or a venv.
       const result = await run(process.platform === "win32" ? "python.exe" : "/usr/bin/python3",
         ["-I", "-B", path.join(HERE, "backup-archive.py"), operation, request],
         { cwd: paths.stateDir, env: { ...process.env, PYTHONIOENCODING: "utf-8", FNOS_BACKUP_JOB_TOKEN: ctx.held.token },
           signal: ctx.controller.signal, timeoutMs: 2 * 60 * 60 * 1000, maxBuffer: 1024 * 1024,
-          onLine: line => { stdout += line + "\n"; } });
+          onLine: (line, stream) => {
+            if (stream === "stderr") {
+              detail = redact(line);
+              job.output = [...job.output.split("\n"), detail].slice(-200).join("\n");
+            } else stdout += line + "\n";
+          } });
       checkSignal(ctx);
       if (result?.code !== undefined && result.code !== 0) throw fail("archive-invalid", "私有数据 ZIP 工具未正常结束", 400);
       const resultJSON = JSON.parse(stdout || result.stdout);
@@ -262,11 +311,14 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     } catch (e) {
       if (e.code === "process-cleanup") ctx.retainLock = true;
       if (e.code === "process-exit") {
-        let detail; try { detail = JSON.parse(stdout).error; } catch {}
-        throw fail("archive-invalid", detail || "私有数据 ZIP 工具执行失败", 400);
+        let error; try { error = JSON.parse(stdout).error; } catch {}
+        throw fail("archive-invalid", error || detail || "私有数据 ZIP 工具执行失败", 400);
       }
       throw e;
-    } finally { fs.unlinkSync(request); }
+    } finally {
+      try { fs.unlinkSync(request); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
   }
   function sourceIdentity() {
     let root;
@@ -302,14 +354,15 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       (!s.complete || (s.integrity === "crc32+sha256" && s.entries > 0));
   }
   async function metadata(file, name, stat, verifyHash = true) {
+    let s;
+    try { s = readJSON(`${file}.json`, 16384); } catch { return null; }
     try {
-      const s = readJSON(`${file}.json`, 16384);
       if (!validSidecar(s, name, stat.size)) return null;
       const key = receiptKey();
       // A matching ZIP hash alone does not authenticate version/completeness.
       // Receipts imported without this installation's persistent key are legacy
       // unknown, not trusted JSON claims, and always require preflight.
-      if (!key || !timingSafeEqual(Buffer.from(s.signature, "hex"), Buffer.from(sign(s, key), "hex")) || verifyHash && await sha256(file) !== s.sha256) return null;
+      if (!key || !timingSafeEqual(Buffer.from(s.signature, "hex"), Buffer.from(sign(s, key), "hex")) || verifyHash && await sha256(file, stat) !== s.sha256) return null;
       return s;
     } catch (e) { if (e.code === "EACCES") throw e; return null; }
   }
@@ -394,7 +447,9 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     }
     checkSignal(ctx);
     if (safety) { job.safetyBackup = name; save(); }
-    else { job.backup = name; ctx.backupSize = checked.size; }
+    else { job.backup = name; ctx.backupSize = checked.size;
+      ctx.verifiedBackup = { schema: 1, owner: OWNER, name, fingerprint: sidecar.sha256,
+        context: ctx.backupContext, completedAt: Date.now() }; }
     return name;
   }
   async function retainBackups(ctx, keep) {
@@ -508,11 +563,13 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (kind === "backup") {
       await privateBackup(ctx);
       if (params.keep !== undefined) await retainBackups(ctx, params.keep);
-      job.message = params.keep === undefined ? "私有数据备份完成，ZIP 已校验并保留，不自动删除旧备份" :
+      job.message = params.keep === undefined ? "已经完成数据备份，并校验备份文件" :
         `私有数据备份完成，保留最近 ${params.keep} 份可信普通备份，本次清理 ${job.retention.deleted} 份；旧格式、保险及未知备份未清理`;
       return;
     }
     if (kind === "restore") { await restore(ctx, params.name, params.fingerprint); return; }
+    if (kind !== "rebuild") throw fail("operation-invalid", "不支持此操作", 400);
+    await requireVerifiedBackup();
     await pause(ctx);
     stage(ctx, "rebuilding");
     await recovery.rebuild({ log: line => { job.output = [...job.output.split("\n"), redact(line)].slice(-200).join("\n"); }, signal: ctx.controller.signal });
@@ -529,13 +586,17 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       await perform(ctx, kind, params); checkSignal(ctx);
       Object.assign(job, { state: "succeeded", stage: "done", finishedAt: Date.now(), error: "", recoveryRequired: false });
       save();
+      if (ctx.verifiedBackup) {
+        if (JSON.stringify(ctx.verifiedBackup.context) !== JSON.stringify(backupContext())) throw fail("backup-context-changed", "备份期间资料位置或内核版本发生变化，请重新备份");
+        saveJSON(path.join(authorityDir, "verified-backup.json"), ctx.verifiedBackup);
+      }
     } catch (e) {
       const interrupted = stopped || stopping() || ctx.controller.signal.aborted;
-      // 普通备份没有暂停过服务，被打断不留暂停；其余任务被打断后要先核查。
-      const hot = kind === "backup";
+      // 没有暂停过服务的任务被打断不留暂停；其余任务被打断后要先核查。
+      const hot = keepsServices(kind);
       Object.assign(job, { failedStage: job.stage, state: interrupted ? "interrupted" : "failed", stage: interrupted ? "interrupted" : "failed",
         finishedAt: Date.now(), message: "",
-        error: hot && interrupted ? "备份被中断，没有生成备份；服务不受影响，可以重新备份" : redact(e.message || e.code || "操作失败"),
+        error: hot && interrupted ? interruptedNote() : redact(e.message || e.code || "操作失败"),
         errorCode: e.code || "operation-failed",
         recoveryRequired: Boolean((interrupted && !hot) || ctx.paused || ctx.previousGate || job.dataMayBePartial || e.recoveryRequired || ctx.retainLock) });
       try { save(); } catch (writeError) {
@@ -569,16 +630,18 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       }
       active = null;
       if (kind === "backup") report(job.state === "succeeded"
-        ? `热备份结束，本次备份大小 ${(ctx.backupSize / 1_000_000).toFixed(2)} MB`
+        ? `热备份结束，本次备份大小 ${sizeText(ctx.backupSize)}`
         : `热备份结束，${job.state === "interrupted" ? "已中断" : "失败"}：${job.error}`);
     }
   }
   async function start(kind, params = {}) {
+    if (!["backup", "restore", "rebuild"].includes(kind)) throw fail("operation-invalid", "不支持此操作", 400);
     if (params.confirm !== true) throw fail("confirmation-required", "必须明确确认操作", 400);
     if (Object.hasOwn(params, "keep") && (kind !== "backup" || !Number.isSafeInteger(params.keep) || params.keep < 1 || params.keep > 100000)) {
       throw fail("retention-invalid", "保留份数只用于普通备份，须为 1 至 100000 的整数", 400);
     }
     params = { ...params };
+    if (kind === "rebuild") await requireVerifiedBackup();
     if (kind === "restore") basename(params.name);
     if (stopped || stopping()) throw fail("shutting-down", "服务正在关闭", 503);
     const before = kind === "backup" ? maintenanceStatus() : status();
@@ -586,7 +649,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (before.busy) throw fail("operation-busy", "已有操作或未确认结束的写入进程");
     if (persistenceFault) throw fail("state-unavailable", "持久状态不可安全写入，保留停服门禁");
     if (updateBusy()) throw fail("update-busy", "更新正在运行");
-    if (kind === "backup" && before.recoveryRequired) throw fail("recovery-required", "请先恢复、重建或明确确认中断状态");
+    if (keepsServices(kind) && before.recoveryRequired) throw fail("recovery-required", "请先恢复、重建或明确确认中断状态");
     if (kind === "restore" && (!before.runtime.sourceReady || !before.runtime.runtimeReady)) {
       throw fail("kernel-missing", "恢复需要可用的内核运行环境，请先重建；仍可备份、查看和删除私有数据备份");
     }
@@ -597,9 +660,10 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     let ctx;
     try {
       load();
-      if (job?.state === "running") { job.state = "interrupted"; if (job.kind !== "backup") job.recoveryRequired = true; save(); }
-      if (kind === "backup" && job?.recoveryRequired) throw fail("recovery-required");
-      ctx = { held, controller: new AbortController(), previousGate: Boolean(job?.recoveryRequired), temporary: [], paused: false, retainLock: false };
+      if (job?.state === "running") { job.state = "interrupted"; if (!keepsServices(job.kind)) job.recoveryRequired = true; save(); }
+      if (keepsServices(kind) && job?.recoveryRequired) throw fail("recovery-required");
+      ctx = { held, controller: new AbortController(), previousGate: Boolean(job?.recoveryRequired), temporary: [], paused: false, retainLock: false,
+        ...(kind === "backup" ? { backupContext: backupContext() } : {}) };
       const previous = job;
       job = { id: randomUUID(), kind, state: "running", stage: "queued", startedAt: Date.now(), finishedAt: null,
         output: "", message: "", error: "", recoveryRequired: Boolean(previous?.recoveryRequired),
@@ -636,6 +700,23 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       save();
     } catch (e) { if (job) job.recoveryRequired = true; throw e; }
     finally { held.release(); }
+    return status();
+  }
+  // 只收起“上次任务”的显示记录；备份文件和已核验的备份都不动。
+  async function clearRecord({ confirm } = {}) {
+    if (confirm !== true) throw fail("confirmation-required", "请先确认此操作", 400);
+    if (stopped || stopping()) throw fail("shutting-down", "服务正在关闭");
+    const before = maintenanceStatus();
+    if (before.busy) throw fail("operation-busy", "还有任务在进行，结束后再清除记录");
+    if (before.recoveryRequired) throw fail("recovery-required", "请先处理维护暂停，再清除记录");
+    if (!job) return status();
+    const held = lock.acquire();
+    try {
+      load();
+      if (job?.state === "running" || job?.recoveryRequired) throw fail("recovery-required", "请先处理未完成的任务，再清除记录");
+      job = null;
+      save();
+    } finally { held.release(); }
     return status();
   }
   function reserve(owner) {
@@ -690,5 +771,6 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
   refresh();
   return { status, maintenanceStatus, list, reserveUpdate: () => reserve("update"), details: params => inventory.details(params),
     deleteBackup, startBackup: params => start("backup", params), startRestore: params => start("restore", params),
-    startRebuild: params => start("rebuild", params), busy: () => maintenanceStatus().busy, shutdown, acknowledge };
+    startRebuild: params => start("rebuild", params), requireVerifiedBackup,
+    busy: () => maintenanceStatus().busy, shutdown, acknowledge, clearRecord };
 }

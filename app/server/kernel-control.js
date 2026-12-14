@@ -39,10 +39,12 @@ export function createKernelControl({ runtime, checker, job, version = createKer
     const targetDate = result.ok ? dayOf(result.targetAt) : null, currentDate = result.ok ? dayOf(result.currentAt) : null;
     const target = result.ok && result.aheadOfRelease === false
       ? formatKernelVersion({ version: String(result.sourceVersion || "").replace(/^v/, ""), commit: result.targetSha, releaseDate: targetDate }) : null;
-    // main has no release version: name the upstream commit itself.
+    // main has no release version: the checker names the target after the release it contains, else the commit itself.
+    const named = result.ok && !result.channel
+      ? formatKernelVersion({ version: result.targetVersion, commit: result.targetSha, releaseDate: targetDate }) : null;
     const latest = !result.ok ? null : target?.full || (identity?.commit === result.targetSha ? identity.full
-      : !result.channel && typeof result.targetSha === "string" && result.targetSha
-        ? `上游提交 ${result.targetSha.slice(0, 12).toLowerCase()}${targetDate ? `（${targetDate}）` : ""}` : "官方未提供版本号");
+      : named?.full || (!result.channel && typeof result.targetSha === "string" && result.targetSha
+        ? `上游提交 ${result.targetSha.slice(0, 12).toLowerCase()}${targetDate ? `（${targetDate}）` : ""}` : "官方未提供版本号"));
     // Upstream names only non-main channels; a supported result without one is on main.
     return json({ ...result, channel: result.ok || result.supported === true ? result.channel || "main" : result.channel,
       current: identity?.full || null, currentVersion: identity, latest, targetDate, currentDate });
@@ -134,6 +136,7 @@ export function createKernelControl({ runtime, checker, job, version = createKer
           error.code === "run-not-found" ? 404 : 400);
       }
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 503;
+      if (error.public === true) return json({ ok: false, code: error.code, error: error.message }, status);
       // Dependencies can attach private IPC output or credentials to exceptions.
       // Keep HTTP classification, but never serialize their arbitrary messages.
       return json({ ok: false, error: "Kernel control failed" }, status);

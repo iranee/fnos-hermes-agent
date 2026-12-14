@@ -11,14 +11,12 @@ const RECEIPT_LIMIT = 2 * 1024 * 1024;
 const FILE_LIMIT = 256;
 const INITIALIZE = "请先在 fnOS 管理面板初始化可更新的 Hermes 源码内核；此接口不会自动初始化。";
 const routes = new Map();
-for (const prefix of ["/webapp", "/dashboard"]) {
-  for (const [suffix, kind, method] of [
-    ["/api/hermes/update", "update", "POST"],
-    ["/api/hermes/update/check", "check", "GET"],
-    ["/api/actions/hermes-update/status", "status", "GET"],
-    ["/api/hermes/update/receipt", "receipt", "GET"],
-  ]) routes.set(prefix + suffix, { kind, method });
-}
+for (const [suffix, kind, method] of [
+  ["/api/hermes/update", "update", "POST"],
+  ["/api/hermes/update/check", "check", "GET"],
+  ["/api/actions/hermes-update/status", "status", "GET"],
+  ["/api/hermes/update/receipt", "receipt", "GET"],
+]) routes.set("/webapp" + suffix, { kind, method });
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const isSha = value => typeof value === "string" && SHA.test(value);
 const isId = value => typeof value === "string" && ID.test(value);
@@ -110,7 +108,7 @@ async function emptyBody(req) {
   if (length !== null && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)))) {
     throw fault("invalid-body", "Content-Length 无效", 400);
   }
-  if (Number(length) > BODY_LIMIT) throw fault("body-too-large", "请求体超过 4096 字节", 413);
+  if (Number(length) > BODY_LIMIT) throw fault("body-too-large", "请求体超过 4 KB", 413);
   const reader = req.body?.getReader(), chunks = [];
   let size = 0;
   if (reader) {
@@ -121,7 +119,7 @@ async function emptyBody(req) {
         size += value.byteLength;
         if (size > BODY_LIMIT) {
           void reader.cancel().catch(() => {});
-          throw fault("body-too-large", "请求体超过 4096 字节", 413);
+          throw fault("body-too-large", "请求体超过 4 KB", 413);
         }
         chunks.push(Buffer.from(value));
       }
@@ -262,7 +260,7 @@ function receiptSummary(receipt, job) {
  * Pass the SAME runtime/control/job as the panel; paths have BASE_PATH removed.
  * Route matches before the main proxy's dynamic maintenance/503 gate. handle()
  * owns fnOS admin + POST origin checks; internal control Requests carry no auth
- * headers/token and never reach an upstream WebApp/Dashboard or spawn an action.
+ * headers/token and never reach an upstream WebApp or spawn an action.
  * Unknown routes return null. status/receipt need only job.status() + local DATA,
  * including while WebApp is stopped. Keep this instance for admission coalescing.
  */

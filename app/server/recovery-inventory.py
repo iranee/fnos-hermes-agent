@@ -92,11 +92,11 @@ def matches_path(path_stat, opened_stat):
     return a[:-1] == b[:-1] if os.name == "nt" else a == b
 
 
-def regular(s, private=False):
+def regular(s, owned=False):
     if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or getattr(s, "st_file_attributes", 0) & 0x400:
         fail("inventory-unsafe", "文件不是独立普通文件，或包含链接/重解析点")
-    if private and os.name != "nt" and (s.st_mode & 0o077 or s.st_uid != os.geteuid()):
-        fail("inventory-private", "日志伴随文件必须由当前账户持有且仅允许当前账户访问")
+    if owned and os.name != "nt" and s.st_uid != os.geteuid():
+        fail("inventory-private", "内部日志请求文件必须由当前应用账户持有")
 
 
 class Directory:
@@ -185,13 +185,13 @@ class Directory:
         self.close()
 
 
-def open_regular(directory, name, private=False):
+def open_regular(directory, name, owned=False):
     before = directory.lstat(name)
-    regular(before, private)
+    regular(before, owned)
     fd = directory.open(name, os.O_RDONLY)
     try:
         actual = os.fstat(fd)
-        regular(actual, private)
+        regular(actual, owned)
         if not matches_path(before, actual):
             fail("inventory-changed", "文件在打开时发生变化")
         return os.fdopen(fd, "rb"), actual
@@ -207,9 +207,9 @@ def unchanged(directory, name, stream, before):
     directory.verify()
 
 
-def read_json(directory, name, limit, private=False):
+def read_json(directory, name, limit, owned=False):
     try:
-        stream, before = open_regular(directory, name, private)
+        stream, before = open_regular(directory, name, owned)
     except FileNotFoundError:
         return None
     with stream:
@@ -221,7 +221,7 @@ def read_json(directory, name, limit, private=False):
         unchanged(directory, name, stream, before)
         try:
             result = json.loads(raw)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             return None
         return result if isinstance(result, dict) else None
 
@@ -260,11 +260,11 @@ def fields(value):
     if not (isinstance(command, str) or isinstance(command, list) and all(isinstance(x, str) for x in command)):
         fail("record-invalid", "command 必须是已脱敏命令字符串或参数列表")
     if len(json.dumps(command, ensure_ascii=False).encode("utf-8")) > 65536:
-        fail("inventory-limit", "官方命令记录超过 64 KiB")
+        fail("inventory-limit", "官方命令记录超过 64 KB")
     if log is not None and not isinstance(log, str):
         fail("record-invalid", "log 必须是后端已脱敏的字符串")
     if len((log or "").encode("utf-8")) > MAX_LOG:
-        fail("inventory-limit", "日志超过 1 MiB，拒绝截断或标记成功")
+        fail("inventory-limit", "日志超过 1 MB，拒绝截断或标记成功")
     version = value.get("version")
     if version is not None and (not isinstance(version, str) or len(version) > 128 or any(ord(c) < 32 for c in version)):
         fail("record-invalid", "版本字段无效")
@@ -279,7 +279,12 @@ def fields(value):
             "command": command, "log": log or "", "logAvailable": isinstance(log, str)}
 
 
-def scan(stream, size, data_root, extra):
+def scan(stream, size, data_root, extra, user_layout=False):
+    if user_layout:
+        # 对齐协调器默认保护的顶层 token/选择器；不按深层 basename 过滤。
+        extra = [*extra, ".backup.lock", ".monitor_token", "monitor.token", "dashboard.token", "webapp.token",
+                 "active.json", "source.json", "runtime.json", "selection.json", ".runtime-recovery.json",
+                 "source-selection.json", "runtime-selection.json", "install-stamp.json", ".backup-state"]
     # 在 zipfile 分配 ZipInfo 前复用已审查的有界中央目录策略；仅把 open 定向到现有描述符。
     class View:
         def __enter__(self):
@@ -310,14 +315,18 @@ def scan(stream, size, data_root, extra):
             rel = policy.mapped(member.filename, prefix).rstrip("/")
             path_bytes += len(member.filename.encode("utf-8")) + len(rel.encode("utf-8"))
             if path_bytes > MAX_PATHS:
-                fail("inventory-limit", "归档路径总量超过 16 MiB")
+                fail("inventory-limit", "归档路径总量超过 16 MB")
             if rel:
                 policy.parts(rel)
                 key = unicodedata.normalize("NFC", rel).casefold()
                 if key in targets:
                     fail("archive-invalid", "多个归档条目映射到同一位置")
                 targets[key] = member.is_dir()
-            blocked = bool(rel) and policy.excluded(rel, extra)
+            blocked = bool(rel) and policy.excluded(rel, extra, user_layout)
+            # 官方导入始终跳过 SQLite 侧车及持有中的备份锁，明细不能承诺恢复它们。
+            if user_layout and (rel.casefold().endswith((".db-wal", ".db-shm", ".db-journal")) or
+                                Path(rel).name.casefold() == ".backup.lock"):
+                blocked = True
             restore = bool(rel) and not blocked and not member.is_dir()
             reason = ("受保护项：源码、运行环境、锁、选择器、token 或共享存储，不恢复" if blocked else
                       "目录条目不直接恢复；官方导入按业务文件创建目录" if member.is_dir() or not rel else
@@ -330,7 +339,7 @@ def scan(stream, size, data_root, extra):
                     if parent not in folders:
                         folder_bytes += len(parent.encode("utf-8")) + 32
                         if folder_bytes > MAX_FOLDERS or len(folders) >= MAX_ENTRIES:
-                            fail("inventory-limit", "恢复目录列表超过 8 MiB 或 100000 项")
+                            fail("inventory-limit", "恢复目录列表超过 8 MB 或 100000 项")
                         folders[parent] = 0
                     if parent == direct:
                         folders[parent] += 1
@@ -353,7 +362,14 @@ def scan(stream, size, data_root, extra):
 
 def metadata(directory, name, fingerprint, sig, mtime, public_name=None):
     notes = []
-    saved = read_json(directory, name + ".details.json", MAX_RECORD, private=True)
+    def optional_record(suffix, limit):
+        try:
+            return read_json(directory, name + suffix, limit)
+        except (InventoryError, OSError):
+            # 跨应用复制的伴随文件不决定 ZIP 的恢复资格，也不修改其权限。
+            notes.append("附加日志或元数据不可读取，已忽略；文件明细仍按 ZIP 实际内容生成。")
+            return None
+    saved = optional_record(".details.json", MAX_RECORD)
     if saved:
         if (saved.get("owner") == OWNER and saved.get("schema") == 1 and saved.get("name") == name
                 and saved.get("fingerprint") == fingerprint and saved.get("archiveSignature") == sig):
@@ -372,7 +388,7 @@ def metadata(directory, name, fingerprint, sig, mtime, public_name=None):
                 notes.append("明细伴随记录格式无效，未采用其日志。")
         else:
             notes.append("ZIP 已变化或明细记录不匹配，旧日志与记录已失效。")
-    legacy = read_json(directory, name + ".json", 1024 * 1024)
+    legacy = optional_record(".json", 1024 * 1024)
     result = fields({})
     source = "file-mtime"
     if legacy and (legacy.get("name") in (None, name, public_name)):
@@ -398,7 +414,7 @@ def metadata(directory, name, fingerprint, sig, mtime, public_name=None):
 def save_record(directory, name, value, verify):
     target = name + ".details.json"
     try:
-        regular(directory.lstat(target), private=True)
+        regular(directory.lstat(target))
     except FileNotFoundError:
         pass
     temporary = ".inventory-" + uuid.uuid4().hex + ".tmp"
@@ -414,13 +430,13 @@ def save_record(directory, name, value, verify):
                 data = chunk.encode("utf-8")
                 size += len(data)
                 if size > MAX_RECORD:
-                    fail("inventory-limit", "完整明细记录超过 64 MiB，未保存日志")
+                    fail("inventory-limit", "完整明细记录超过 64 MB，未保存日志")
                 output.write(data)
             output.flush()
             os.fsync(output.fileno())
         verify()
         try:
-            regular(directory.lstat(target), private=True)
+            regular(directory.lstat(target))
         except FileNotFoundError:
             pass
         directory.verify()
@@ -484,7 +500,7 @@ def execute(spec):
                 for suffix in (".json", ".details.json"):
                     try:
                         s = directory.lstat(name + suffix)
-                        regular(s, private=suffix == ".details.json")
+                        regular(s)
                         companions.append((name + suffix, signature(s)))
                     except FileNotFoundError:
                         pass
@@ -508,7 +524,7 @@ def execute(spec):
                 except ValueError as error:
                     raise policy_error(error) from None
             try:
-                entries, folders = scan(stream, before.st_size, root, extra)
+                entries, folders = scan(stream, before.st_size, root, extra, spec.get("userLayout", False))
             except (ValueError, zipfile.BadZipFile) as error:
                 raise policy_error(error) from None
             cache = spec.get("cache") or {}
@@ -534,7 +550,7 @@ def execute(spec):
                     request = spec.get("request")
                     if not isinstance(request, str) or not re.fullmatch(r"inventory-[a-f0-9-]{36}\.request", request):
                         fail("request-invalid", "请求文件名无效")
-                    payload = read_json(state, request, MAX_REQUEST, private=True)
+                    payload = read_json(state, request, MAX_REQUEST, owned=True)
                     if not payload or payload.get("name") != public_name:
                         fail("record-invalid", "日志请求与备份名称不匹配")
                     info = fields(payload)

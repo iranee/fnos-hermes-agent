@@ -4,9 +4,9 @@ set -euo pipefail
 fail() { printf '%s\n' "monitor-api: $*" >&2; exit 1; }
 ACTION="${1:-}"
 case "$ACTION" in
-    health|status|webapp/status|dashboard/status) METHOD=GET ;;
-    stop|restart|webapp/stop|dashboard/stop) METHOD=POST ;;
-    *) fail 'Usage: monitor-api {health|status|webapp/status|dashboard/status|stop|restart|webapp/stop|dashboard/stop} [GET|POST]. Configure and start WebApp or Dashboard in the control panel.' ;;
+    health|status|webapp/status) METHOD=GET ;;
+    restart|webapp/stop) METHOD=POST ;;
+    *) fail 'Usage: monitor-api {health|status|webapp/status|restart|webapp/stop} [GET|POST]. Configure and start WebApp in the control panel.' ;;
 esac
 [[ $# -le 2 && "${2:-$METHOD}" == "$METHOD" ]] || fail "Action $ACTION requires $METHOD"
 
@@ -15,7 +15,10 @@ if [[ -z "$APP" ]]; then
     APP="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fi
 DATA="${DATA_DIR:-${HERMES_HOME:-}}"
-if [[ -z "$DATA" && -n "${TRIM_PKGHOME:-}" ]]; then DATA="${TRIM_PKGHOME}/data"; fi
+if [[ -z "$DATA" && -n "${TRIM_PKGVAR:-}" ]]; then
+    VAR="$(cd -P -- "$TRIM_PKGVAR" && pwd -P)" || fail 'Application var directory is unavailable'
+    DATA="$VAR/hermes"
+fi
 [[ "$APP" == /* && "$APP" != / && "$DATA" == /* && "$DATA" != / ]] || fail 'Explicit application and Hermes data paths are required'
 SOCKET="$APP/hermes-agent.sock"
 TOKEN_FILE="$DATA/.monitor_token"

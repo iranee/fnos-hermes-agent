@@ -17,7 +17,7 @@ const HELP = `用法：
   hermes fnos-proxy test <url> [--download]
   hermes fnos-proxy --help
 
-configure 仅接受标准输入中的 JSON 对象（最多 16 KiB，15 秒内结束输入）。
+configure 仅接受标准输入中的 JSON 对象（最多 16 KB，15 秒内结束输入）。
 字段：protocol (http/https/socks5/socks5h)、host、port (整数 1–65535)、username、password、noProxy。
 不接受命令行密码；省略 password 保留旧密码，空字符串清除密码。
 保存保留当前启用状态，不等于启用；启停单独操作。status 无写入。
@@ -56,7 +56,7 @@ function readInput(input, timeoutMs) {
     const data = chunk => {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += bytes.length;
-      if (size > MAX_INPUT) finish(new CliError("输入 JSON 超过 16 KiB，未发送配置。"));
+      if (size > MAX_INPUT) finish(new CliError("输入 JSON 超过 16 KB，未发送配置。"));
       else chunks.push(bytes);
     };
     const end = () => finish();
@@ -93,7 +93,7 @@ function testBody(args) {
     const body = { url: value, ...(args.length === 3 ? { download: true } : {}) };
     if (Buffer.byteLength(JSON.stringify(body)) > MAX_INPUT) throw new Error();
     return body;
-  } catch { throw new CliError("测试地址必须为无用户名、密码及空白字符的有效 HTTP(S) URL，且请求体不超过 16 KiB。"); }
+  } catch { throw new CliError("测试地址必须为无用户名、密码及空白字符的有效 HTTP(S) URL，且请求体不超过 16 KB。"); }
 }
 function publicResult(value, testing) {
   // Allowlist and type-check output: never print unknown fields, error messages,

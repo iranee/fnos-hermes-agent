@@ -55,7 +55,7 @@ function packageChoice(root, commit) {
 // autoheal). Keep the API/launcher checks aligned with kernel-bootstrap's PROBE.
 const SOURCE_PROBE = String.raw`import json, os, shlex, sys
 from pathlib import Path
-root, data = (Path(value).resolve(strict=True) for value in sys.argv[1:3])
+root, runtime = (Path(value).resolve(strict=True) for value in sys.argv[1:3])
 sys.path.insert(0, str(root))
 from pm import paths
 from pm.install import _installed_location, _lockfile, venv_is_current
@@ -70,7 +70,7 @@ def require(value, message):
 
 def private(value):
     resolved = Path(value).resolve(strict=True)
-    require(resolved != data and resolved.is_relative_to(data), 'PM dependency escaped DATA')
+    require(resolved != runtime and resolved.is_relative_to(runtime), 'PM dependency escaped RUNTIME')
     return resolved
 
 require(paths.repo_root().resolve() == root, 'PM source root mismatch')
@@ -105,23 +105,24 @@ print(json.dumps({'schema': 1, 'root': str(root)}))
 `;
 
 /** Explicit maintenance operation. Caller owns locking and paused services. */
-export function createRuntimeRecovery({ appDir, dataDir, varDir, runtime, run }) {
+export function createRuntimeRecovery({ appDir, dataDir, runtimeDir = dataDir, varDir, runtime, run }) {
   if (typeof run !== "function") throw new TypeError("运行时重建需要 argv run 接口");
-  const receiptFile = path.join(dataDir, ".runtime-recovery.json");
+  const runtimeRoot = runtimeDir, hermesDir = dataDir;
+  const receiptFile = path.join(runtimeRoot, ".runtime-recovery.json");
   const hasCode = root => Boolean(fs.statSync(path.join(root, "hermes_cli", "main.py"), { throwIfNoEntry: false })?.isFile());
   function locate(selected = runtime.resolve({ sourceOnly: true })) {
     const root = selected?.root;
     if (!root || !hasCode(root)) throw fail("本机没有 Hermes 源码，请到“更新”页构建更新环境");
     const allowed = [path.join(appDir, "hermes-src")];
-    const relative = path.relative(dataDir, root).split(path.sep).join("/");
+    const relative = path.relative(runtimeRoot, root).split(path.sep).join("/");
     if (!allowed.includes(root) && !/^(\.hermes-src\/[a-f0-9]{32}|packaged-kernels\/[a-f0-9]{40})\/src$/.test(relative)) throw fail(`不认识的源码目录，不会用它重建：${root}`);
     // The application directory is reached through a platform link; only the source itself is checked there.
-    return plainPath(within(dataDir, root) ? dataDir : root, root);
+    return plainPath(within(runtimeRoot, root) ? runtimeRoot : root, root);
   }
   function installedReady(sourcePath, expected) {
     // package-kernel.py writes this only after isolated import/CLI acceptance.
-    const venv = path.join(dataDir, "venv"), launcher = path.join(venv, "bin", "hermes");
-    plainPath(dataDir, path.dirname(launcher));
+    const venv = path.join(runtimeRoot, "venv"), launcher = path.join(venv, "bin", "hermes");
+    plainPath(runtimeRoot, path.dirname(launcher));
     for (const file of [path.join(venv, "pyvenv.cfg"), launcher,
       path.join(sourcePath, ".fnos-runtime.json")]) if (!info(file)?.isFile()) return false;
     for (const name of ["python", "python3"]) {
@@ -173,15 +174,15 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
     const environment = runtime.environment(selected);
     // Preserve the real private home for PM path resolution, but no ambient Python,
     // UV or Hermes runtime overrides. -I/-B avoids user imports and bytecode writes.
-    const keys = ["PATH", "LD_LIBRARY_PATH", "SYSTEMROOT", "WINDIR", "APP_DIR", "DATA_DIR", "VAR_DIR",
+    const keys = ["PATH", "LD_LIBRARY_PATH", "SYSTEMROOT", "WINDIR", "APP_DIR", "DATA_DIR", "RUNTIME_DIR", "VAR_DIR",
       "HOME", "USERPROFILE", "HERMES_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"];
     const env = Object.fromEntries(keys.filter(key => environment[key] !== undefined).map(key => [key, environment[key]]));
     env.PYTHONDONTWRITEBYTECODE = "1";
     // The package manager reads config.yaml through ruamel.yaml, which the system interpreter
     // does not have; the private interpreter left by a build or rebuild does.
-    const python = process.platform === "win32" ? "python" : path.join(dataDir, "venv", "bin", "python");
-    if (path.isAbsolute(python)) plainPath(dataDir, path.dirname(python));
-    const checked = spawnSync(python, ["-I", "-B", "-c", SOURCE_PROBE, selected.root, dataDir],
+    const python = process.platform === "win32" ? "python" : path.join(runtimeRoot, "venv", "bin", "python");
+    if (path.isAbsolute(python)) plainPath(runtimeRoot, path.dirname(python));
+    const checked = spawnSync(python, ["-I", "-B", "-c", SOURCE_PROBE, selected.root, runtimeRoot],
       { cwd: selected.root, env, encoding: "utf8", timeout: 30000, maxBuffer: 65536 });
     if (checked.error || checked.status !== 0) return false;
     const actual = JSON.parse(checked.stdout);
@@ -192,8 +193,8 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
     const receipt = json(receiptFile), launcher = receipt.launcher;
     return receipt.sourcePath === sourcePath && receipt.commit === expected.commit && receipt.version === expected.version &&
       receipt.lock === expected.lock && receipt.project === expected.project &&
-      fs.statSync(path.join(dataDir, "venv", "bin", "python3")).isFile() &&
-      typeof launcher === "string" && (within(dataDir, launcher) || within(sourcePath, launcher)) &&
+      fs.statSync(path.join(runtimeRoot, "venv", "bin", "python3")).isFile() &&
+      typeof launcher === "string" && (within(runtimeRoot, launcher) || within(sourcePath, launcher)) &&
       info(launcher)?.isFile() && hash(launcher) === receipt.launcherHash;
   }
   function status() {
@@ -217,8 +218,8 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
     const initial = runtime.captureSelection({ sourceOnly: true });
     const sourcePath = locate(initial.selected), before = identity(sourcePath);
     const isGit = Boolean(info(path.join(sourcePath, ".git"))?.isDirectory());
-    const venv = path.join(dataDir, "venv");
-    const store = path.join(dataDir, isGit ? ".hermes-src" : "packaged-kernels");
+    const venv = path.join(runtimeRoot, "venv");
+    const store = path.join(runtimeRoot, isGit ? ".hermes-src" : "packaged-kernels");
     const id = isGit ? path.basename(path.dirname(sourcePath)) : before.commit;
     let previousVenv = null, rebuilding = false, published = false;
     if (isGit && sourcePath !== path.join(store, id, "src")) throw fail("Git 源码需要位于 .hermes-src/<id>/src 布局中");
@@ -233,15 +234,15 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       }
     }
     try {
-      for (const dir of [dataDir, varDir]) {
+      for (const dir of [hermesDir, runtimeRoot, varDir]) {
         fs.mkdirSync(dir, { recursive: true });
         if (!info(dir).isDirectory()) throw fail(`不是实际目录：${dir}`);
       }
       const selected = { kind: isGit ? "source" : "package", id: isGit ? id : "package", root: sourcePath,
-        launcher: isGit ? path.join(sourcePath, ".hermes/bin/hermes") : path.join(dataDir, "venv/bin/hermes") };
+        launcher: isGit ? path.join(sourcePath, ".hermes/bin/hermes") : path.join(runtimeRoot, "venv/bin/hermes") };
       if (info(receiptFile) && !info(receiptFile).isFile()) throw fail("运行时验收记录包含链接");
       if (info(venv)) {
-        previousVenv = path.join(dataDir, `.recovery-previous-${token()}`);
+        previousVenv = path.join(runtimeRoot, `.recovery-previous-${token()}`);
         fs.renameSync(venv, previousVenv);
         log(`原私有环境保留于 ${previousVenv}`);
       }
@@ -249,12 +250,12 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       const env = runtime.environment(selected);
       const result = await run(process.platform === "win32" ? "python" : "/usr/bin/python3",
         ["-I", "-B", path.join(appDir, "server", "runtime-rebuild.py"), sourcePath, isGit ? "source" : "package"],
-        { cwd: dataDir, env, signal, timeoutMs: 60 * 60 * 1000, onLine: log, maxBuffer: 8 * 1024 * 1024 });
+        { cwd: runtimeRoot, env, signal, timeoutMs: 60 * 60 * 1000, onLine: log, maxBuffer: 8 * 1024 * 1024 });
       if (result?.code !== 0) throw fail(`运行时重建失败（退出码 ${result?.code}）`);
       signal?.throwIfAborted();
       if (JSON.stringify(identity(sourcePath)) !== JSON.stringify(before)) throw fail("重建过程中源码版本或 lock 改变，拒绝发布");
       if (isGit) runtime.prepareAdapter(selected);
-      const check = runtime.command(["--home", dataDir, "version"], { helper: "webapp-control", selected });
+      const check = runtime.command(["--home", hermesDir, "version"], { helper: "webapp-control", selected });
       const checked = await run(check.executable, check.args, { cwd: check.cwd, env: check.env, signal, timeoutMs: 120000, onLine: log });
       let version;
       try { version = JSON.parse(checked.stdout); } catch { throw fail("重建后的运行验收未返回有效版本"); }
@@ -288,7 +289,7 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       if (rebuilding && !published) {
         try {
           if (info(venv)) {
-            const failed = path.join(dataDir, `.recovery-failed-${token()}`);
+            const failed = path.join(runtimeRoot, `.recovery-failed-${token()}`);
             fs.renameSync(venv, failed); log(`失败环境保留于 ${failed}`);
           }
           if (previousVenv) fs.renameSync(previousVenv, venv);

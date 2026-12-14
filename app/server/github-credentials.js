@@ -24,10 +24,10 @@ function absolute(value) {
   return path.resolve(value);
 }
 
-export function createGitHubCredentials({ appDir, dataDir, networkProxy, log = () => {},
+export function createGitHubCredentials({ appDir, dataDir, runtimeDir = dataDir, networkProxy, log = () => {},
   execute = promisify(execFile), now = Date.now }) {
   appDir = absolute(appDir); dataDir = absolute(dataDir);
-  const python = path.join(dataDir, "venv", "bin", "python");
+  const python = path.join(absolute(runtimeDir), "venv", "bin", "python");
   const args = ["-I", path.join(appDir, "server", "github-credentials.py"), "--home", dataDir];
   let token = null, checkedAt = null, flight = null, closed = false, started = false, lastFailure = null;
 

@@ -1,13 +1,19 @@
 import { validHost, validateNoProxy, targetURL, networkEvent } from "./network-proxy-transport.js";
 import { publicDiagnosis } from "./network-diagnostics.js";
+import { normalizeAcceleratorURL } from "./github-accelerator.js";
 
 const ROOT = "/api/network-proxy";
-const routes = new Map([[ROOT, ["GET", "PATCH"]], [`${ROOT}/enabled`, ["POST"]], [`${ROOT}/test`, ["POST"]], [`${ROOT}/diagnose`, ["POST"]]]);
+const ACCELERATOR = "/api/github-accelerator";
+const routes = new Map([[ROOT, ["GET", "PATCH"]], [`${ROOT}/enabled`, ["POST"]], [`${ROOT}/test`, ["POST"]], [`${ROOT}/diagnose`, ["POST"]],
+  [ACCELERATOR, ["GET", "PATCH"]], [`${ACCELERATOR}/test`, ["POST"]], [`${ACCELERATOR}/history`, ["DELETE"]]]);
+const acceleratorFields = ["url", "enabled", "gitEnabled", "history"];
 const fields = ["protocol", "host", "port", "username", "password", "noProxy"];
 const statusFields = ["configured", "enabled", "protocol", "host", "port", "username", "passwordConfigured", "noProxy"];
 const timingFields = ["connectMs", "tcpMs", "proxyTlsMs", "tunnelMs", "tlsMs", "ttfbMs", "totalMs"];
 const MAX_BODY = 16 * 1024;
 const errors = new Map([
+  ["GA_URL", [400, "请填写 HTTPS 加速地址，不带账号、密码或 ?、#、= 等参数；留空保存可停用"]],
+  ["GA_STORAGE", [503, "无法读取或保存 GitHub 加速设置，请检查应用数据目录"]],
   ["NP_CONFIG", [400, "代理配置无效，请检查字段；启停须单独操作"]],
   ["NP_PROTOCOL", [400, "代理协议仅支持 auto、HTTP、HTTPS、SOCKS5、SOCKS5h"]],
   ["NP_AUTO_PROTOCOL", [502, "未能通过目标握手识别代理协议，请检查代理地址和协议"]],
@@ -44,7 +50,11 @@ function invalid(code = "NP_CONFIG") { throw Object.assign(new Error("Invalid ne
 function validate(body, path) {
   if (!body || typeof body !== "object" || Array.isArray(body)) invalid();
   const keys = Object.keys(body);
-  if (path === ROOT) {
+  if (path === ACCELERATOR || path === `${ACCELERATOR}/test` || path === `${ACCELERATOR}/history`) {
+    if (keys.length !== 1 || keys[0] !== "url") invalid("GA_URL");
+    const url = normalizeAcceleratorURL(body.url);
+    if (path !== ACCELERATOR && !url) invalid("GA_URL");
+  } else if (path === ROOT) {
     if (!keys.length || keys.some(key => !fields.includes(key))) invalid();
     if (Object.hasOwn(body, "protocol") && !["auto", "http", "https", "socks5", "socks5h"].includes(body.protocol)) invalid("NP_PROTOCOL");
     if (Object.hasOwn(body, "host")) validHost(body.host);
@@ -66,7 +76,7 @@ function validate(body, path) {
 }
 
 // Authentication/admin checks remain the monitor's responsibility. This module never changes a running job.
-export function createNetworkControl({ networkProxy, busy, onChanged }) {
+export function createNetworkControl({ networkProxy, busy, onChanged, onAcceleratorChanged }) {
   const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: { "cache-control": "no-store", ...headers } });
   const conflict = () => json({ ok: false, error: "内核任务或代理操作正在进行，请等待完成后重试", code: "NP_BUSY" }, 409);
   let operating = false;
@@ -77,6 +87,7 @@ export function createNetworkControl({ networkProxy, busy, onChanged }) {
     try {
       if (req.method === "GET") {
         if (req.body) return json({ ok: false, error: "状态查询不接受请求体" }, 400);
+        if (path === ACCELERATOR) return json({ ok: true, ...pick(await networkProxy.githubAccelerator.status(), acceleratorFields) });
         const status = await networkProxy.status();
         return json({ ok: true, ...pick(status, statusFields),
           ...(Object.hasOwn(status, "recentRoute") ? { recentRoute: networkEvent(status.recentRoute) } : {}) });
@@ -84,7 +95,7 @@ export function createNetworkControl({ networkProxy, busy, onChanged }) {
       if (busy() || operating) return conflict();
       const length = req.headers.get("content-length");
       if (length !== null && !/^\d+$/.test(length)) return json({ ok: false, error: "请求体长度无效" }, 400);
-      if (length !== null && Number(length) > MAX_BODY) return json({ ok: false, error: "请求体不能超过 16 KiB" }, 413);
+      if (length !== null && Number(length) > MAX_BODY) return json({ ok: false, error: "请求体不能超过 16 KB" }, 413);
       if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers.get("content-type") || "")) return json({ ok: false, error: "请使用 application/json 请求体" }, 415);
       const reader = req.body?.getReader(), chunks = [];
       let size = 0;
@@ -96,7 +107,7 @@ export function createNetworkControl({ networkProxy, busy, onChanged }) {
             size += value.byteLength;
             if (size > MAX_BODY) {
               await reader.cancel();
-              return json({ ok: false, error: "请求体不能超过 16 KiB" }, 413);
+              return json({ ok: false, error: "请求体不能超过 16 KB" }, 413);
             }
             chunks.push(Buffer.from(value));
           }
@@ -111,6 +122,15 @@ export function createNetworkControl({ networkProxy, busy, onChanged }) {
       if (req.signal?.aborted) invalid("ABORT_ERR");
       operating = true;
       try {
+        if (path === ACCELERATOR || path === `${ACCELERATOR}/history`) {
+          const action = path === ACCELERATOR ? "save" : "delete";
+          const status = await networkProxy.githubAccelerator[action === "save" ? "save" : "deleteHistory"](body, { signal: req.signal });
+          const response = json({ ok: true, ...pick(status, acceleratorFields) });
+          // Logging is observational: a failed observer must not turn a committed save into a retry.
+          try { await onAcceleratorChanged?.(status, action); } catch {}
+          return response;
+        }
+        if (path === `${ACCELERATOR}/test`) return json(await networkProxy.githubAccelerator.test(body, { signal: req.signal }));
         if (path.endsWith("/diagnose")) {
           return json(publicDiagnosis(await networkProxy.diagnose({ signal: req.signal })));
         }

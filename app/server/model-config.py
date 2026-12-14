@@ -300,8 +300,16 @@ def check_files(home, expected):
 
 
 def disk_env(content):
-    from agent.secret_scope import _parse_env_text, _decode_env_bytes
-    return _parse_env_text(_decode_env_bytes(content or b""))
+    # 官方把 .env 解析挪到了 hermes_cli.dotenv_parser；旧内核只有 agent.secret_scope 里的私有函数。
+    try:
+        from hermes_cli.dotenv_parser import parse_dotenv_text, decode_dotenv_bytes
+    except ModuleNotFoundError as exc:
+        if exc.name != "hermes_cli.dotenv_parser":
+            raise
+        from agent.secret_scope import _parse_env_text, _decode_env_bytes
+        return _parse_env_text(_decode_env_bytes(content or b""))
+    return {name: value for name, value in parse_dotenv_text(decode_dotenv_bytes(content or b""))
+            if value is not None}
 
 
 def real_document(home, files):

@@ -2,9 +2,10 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { runKernelProcess } from "./kernel-process.js";
+import { runKernelProcess, LONG_KERNEL_PROCESS_OPTIONS } from "./kernel-process.js";
 import { networkEvent } from "./network-proxy-transport.js";
 import { publicDiagnosis, diagnosticError } from "./network-diagnostics.js";
+import { createKernelProgress, durationText } from "./kernel-progress.js";
 
 const OWNER = "fnos-kernel-update-job";
 const ACTIVE_LOCKS = new Set();
@@ -16,6 +17,9 @@ const LEVELS = ["info", "warn", "error", "stdout", "stderr"];
 const LOG_LIMIT = 8 * 1024 * 1024;
 const newId = () => randomBytes(16).toString("hex");
 const now = () => new Date().toISOString();
+// 任务已验收（构建任务还已发布），只差把服务拉回来：内核确定可用，交给巡检重新启动，不算待恢复。
+const servicesOnly = job => job?.state === "failed" && job.error?.code === "resume-failed" && job.verified === true &&
+  (job.action !== "initialize" || job.published === true);
 const messages = {
   "invalid-options": "内核任务参数无效，无法执行",
   "invalid-request": "内核任务请求无效，请刷新页面后重试",
@@ -48,6 +52,7 @@ const messages = {
   "process-exit": "内核执行程序异常退出，请查看前面的错误输出",
   "process-aborted": "内核执行程序已中断",
   "process-timeout": "当前步骤执行超时，请查看最后一项进度和错误输出",
+  "process-idle-timeout": "当前步骤长时间没有标准输出或错误输出，任务已停止",
   "process-output-limit": "执行输出超过容量限制，任务已停止",
   "process-log-failed": "无法记录执行输出，任务已停止",
   "process-cleanup": "无法确认执行进程已退出，请手动检查",
@@ -235,7 +240,7 @@ function createLock(dataDir) {
     }
     throw fail("job-busy");
   }
-  return { acquire, busy() {
+  return { acquire, probe, busy() {
     const result = probe();
     // Preserve the boolean API for known states; uncertainty is a diagnostic
     // error, not a claim that a job is running. GET probes never reclaim locks.
@@ -323,7 +328,7 @@ function acceptReceipt(before, after, { correlation, started, ended, currentSha,
 
 /**
  * Injected contracts:
- * - pause(): {gateway,dashboard,webappEnabled}. On ANY rejection, error.snapshot
+ * - pause(): {gateway,webappEnabled}. On ANY rejection, error.snapshot
  *   MUST be present (null after pause's own restoration, or for no changes).
  *   A failed self-restoration also sets error.recoveryRequired. Without a
  *   snapshot recovery is unknowable; resume(null) must be a no-op.
@@ -340,26 +345,26 @@ function acceptReceipt(before, after, { correlation, started, ended, currentSha,
  *   cachedEnvironment(base) is synchronous and applied to each child environment;
  *   quota({signal,env,onEvent}) is read-only/advisory. Never persist its raw result.
  */
-export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, checker,
+export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, runtime, bootstrap, checker,
   networkProxy, services, credentials, run = runKernelProcess, log = () => {}, acquireMaintenance = () => null }) {
-  try { directories(dataDir); directories(varDir); } catch { throw fail("storage-unsafe"); }
-  dataDir = path.resolve(dataDir); varDir = path.resolve(varDir);
+  try { directories(dataDir); directories(runtimeDir); directories(varDir); } catch { throw fail("storage-unsafe"); }
+  dataDir = path.resolve(dataDir); runtimeDir = path.resolve(runtimeDir); varDir = path.resolve(varDir);
   if (![runtime?.resolve, runtime?.environment, runtime?.command, runtime?.prepareAdapter, runtime?.publishInitial,
     bootstrap?.prepare, bootstrap?.complete, bootstrap?.verify, bootstrap?.prepareUpdate, checker?.check,
     networkProxy?.withEnvironment, services?.pause, services?.resume, run, log].every(x => typeof x === "function")) throw fail("invalid-options");
   const stateFile = path.join(varDir, "kernel-update-job.json"), logFile = path.join(varDir, "kernel-update-job.log");
-  const lock = createLock(dataDir), redact = redactor();
+  const lock = createLock(runtimeDir), redact = redactor();
   if (credentials !== undefined && ![credentials?.environment, credentials?.cachedEnvironment, credentials?.quota]
     .every(x => typeof x === "function")) throw fail("invalid-options");
   // Keep the append-only bounded journal plus the existing 400-line state tail.
   // Starting a run never rotates, truncates or clears the journal.
   let storeId = newId(), job = null, rows = [], lines = [], next = 0, clearedThrough = 0, stateBytes = null, logStat = null;
-  let active = null, controller = null, stopped = false, storageError = null;
+  let active = null, controller = null, stopped = false, storageError = null, progress = null;
   function selection(value) {
     if (!exact(value, ["kind", "id", "root", "launcher"]) || !["package", "source"].includes(value.kind) ||
         typeof value.root !== "string" || !path.isAbsolute(value.root) || typeof value.launcher !== "string" || !path.isAbsolute(value.launcher) ||
         (value.kind === "package" && value.id !== "package") || (value.kind === "source" &&
-          (!HEX.test(value.id) || value.root !== path.join(dataDir, ".hermes-src", value.id, "src") ||
+          (!HEX.test(value.id) || value.root !== path.join(runtimeDir, ".hermes-src", value.id, "src") ||
             value.launcher !== path.join(value.root, ".hermes", "bin", "hermes")))) throw fail("selection-changed");
     return { ...value };
   }
@@ -399,7 +404,17 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
   function load() {
     directories(varDir);
     let state = null, persisted = [], loadedStateBytes = null, loadedLogStat = null, loadedStoreId = storeId;
-    const hasState = optional(stateFile), hasLog = optional(logFile);
+    let hasState = optional(stateFile), hasLog = optional(logFile);
+    if (hasState) {
+      const other = json(regular(stateFile, 4 * 1024 * 1024).bytes);
+      // 记录写的是别的资料目录，不是本实例的任务：改名留存，从空记录开始。
+      if (other?.schema === 1 && other.owner === OWNER && typeof other.dataDir === "string" && other.dataDir !== dataDir) {
+        const suffix = `.other-${newId()}`;
+        if (hasLog) { regular(logFile); fs.renameSync(logFile, logFile + suffix); }
+        fs.renameSync(stateFile, stateFile + suffix);
+        hasState = hasLog = false;
+      }
+    }
     if (hasState) {
       const read = regular(stateFile, 4 * 1024 * 1024);
       state = json(read.bytes);
@@ -446,6 +461,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     // fail-closed in-memory terminal state with an older successful snapshot.
     stateBytes = loadedStateBytes; logStat = loadedLogStat; storeId = loadedStoreId;
     job = state?.job || null;
+    if (servicesOnly(job)) job.recoveryRequired = false;
     rows = persisted;
     lines = [...merged.values()].sort((a, b) => a.seq - b.seq).slice(-400);
     next = Math.max(state?.next || 0, lines.at(-1)?.seq || 0);
@@ -471,6 +487,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     } finally { if (optional(temp)) fs.unlinkSync(temp); }
   }
   function append(text, level = "info") {
+    if (progress?.consume(text)) return;
     if (!LEVELS.includes(level)) level = "info";
     const line = { seq: ++next, time: now(), level, text: redact.text(text), ...(job ? { run: runMetadata(job) } : {}) };
     lines.push(line); if (lines.length > 400) lines.shift();
@@ -497,7 +514,12 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     } // Current tail still saved in bounded JSON state.
     try { log(line.text, line.level); } catch {} // External logger cannot compromise recovery.
   }
-  function phase(value) { job.phase = value; append(phaseMessages[value]); save(); }
+  function phase(value) {
+    progress?.reset();
+    job.phase = value; append(phaseMessages[value]);
+    if (progress) append(`升级耗时预估：已用 ${durationText(progress.elapsed())}；${phaseMessages[value]}，剩余时间估算中`);
+    save();
+  }
   function checkFact(value) {
     if (value == null) return null;
     if (typeof value === "boolean") return value;
@@ -510,7 +532,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     return Object.fromEntries(["ok", "updateAvailable", "held", "aheadOfRelease", "error", "message"]
       .map(key => [key, checkFact(checked?.[key])]));
   }
-  load();
+  try { load(); } catch { storageError = safeError(fail("storage-unsafe")); }
   // A second live monitor only observes. Reclaim/mark only under the same DATA lock.
   if (job && ["queued", "running"].includes(job.state)) {
     let held;
@@ -528,6 +550,11 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
     let caught = null, networkLogError = null, diagnosing = false, sampleReported = false;
     const routes = new Map();
     const signal = controller.signal;
+    progress = createKernelProgress({ log: text => append(text) });
+    const progressTimer = setInterval(() => {
+      if (signal.aborted || networkLogError) return;
+      try { progress.tick(); } catch (error) { networkLogError = error; }
+    }, 10000);
     const unchangedInitial = () => {
       unchanged(job.initialSelection);
       if (initialSnapshot) runtime.assertSelection(initialSnapshot);
@@ -542,7 +569,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
         if (event.bytes > 0 && event.durationMs > 0) {
           if (diagnosing || job.networkDiagnosis || sampleReported) return;
           sampleReported = true;
-          append(`采样速度 ${(event.bytes * 1000 / event.durationMs / 1024).toFixed(1)} KiB/s（${event.bytes} bytes / ${event.durationMs.toFixed(1)} ms，非宽带总带宽）；路线 ${event.route}${target}`);
+          append(`采样速度 ${(event.bytes * 1000 / event.durationMs / 1024).toFixed(1)} KB/s（${(event.bytes / 1024).toFixed(1)} KB / ${event.durationMs.toFixed(1)} ms，非宽带总带宽）；路线 ${event.route}${target}`);
         } else {
           // NO_PROXY targets do not represent a failure or recovery of the upstream proxy.
           const lane = event.reason === "no-proxy" ? "bypass" : "upstream";
@@ -587,7 +614,10 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
         if (!effective || typeof effective !== "object") throw fail("invalid-options");
         redact.add(effective);
         job.proxyMode = ["direct", "http", "socks", "socks5", "proxy", "system", "disabled"].includes(metadata?.mode) ? metadata.mode : "unspecified";
-        append(`网络模式 ${job.proxyMode}；后续仅记录路线变化和异常`);
+        append(`下载线路：${job.proxyMode === "proxy" ? "经过代理服务器" : job.proxyMode === "direct" ? "直接连接" : job.proxyMode}；后续仅记录线路变化和异常`);
+        if (metadata?.githubAccelerator?.enabled) {
+          append(`GitHub 加速已启用：${metadata.githubAccelerator.url}；${metadata.githubAccelerator.gitEnabled ? "文件和源码下载使用此地址" : "文件下载使用此地址，源码下载不使用此加速地址"}`);
+        }
         const diagnose = metadata?.diagnose || (networkProxy.diagnose ? options => networkProxy.diagnose(options) : null);
         if (diagnose) {
           diagnosing = true;
@@ -614,7 +644,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
               const milliseconds = value => value == null ? "未测" : value.toFixed(1);
               append(`${name} ${point.source || "未知"}；路线 ${point.route || "未测"}；协议 ${point.detectedProtocol || "未测"}；${point.ok ? "可达" : `测试失败 ${point.error?.code || "未测"}${point.error?.statusCode ? ` HTTP ${point.error.statusCode}` : ""}`}；连接 ${milliseconds(timing.connectMs)} ms / 首字节 ${milliseconds(timing.ttfbMs)} ms / 总计 ${milliseconds(timing.totalMs)} ms`, point.ok ? "info" : "warn");
               if (point.download?.bytes > 0 && point.download.durationMs > 0) {
-                append(`${name}采样速度 ${(point.download.bytesPerSecond / 1024).toFixed(1)} KiB/s（${point.download.bytes} bytes / ${point.download.durationMs.toFixed(1)} ms，非宽带总带宽）`);
+                append(`${name}采样速度 ${(point.download.bytesPerSecond / 1024).toFixed(1)} KB/s（${(point.download.bytes / 1024).toFixed(1)} KB / ${point.download.durationMs.toFixed(1)} ms，非宽带总带宽）`);
               } else append(`${name}采样速度未测`);
             }
           } catch (error) {
@@ -639,7 +669,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
             else if (effective[key] !== base[key]) result[key] = effective[key];
           }
           const required = runtime.environment(selectedRuntime);
-          for (const key of ["APP_DIR", "DATA_DIR", "VAR_DIR", "USERPROFILE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HERMES_INSTALL_ROOT", "FNOS_PACKAGE_ROOT", "FNOS_KERNEL_ID", "FNOS_KERNEL_ROOT"]) {
+          for (const key of ["APP_DIR", "DATA_DIR", "RUNTIME_DIR", "VAR_DIR", "USERPROFILE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HERMES_INSTALL_ROOT", "FNOS_PACKAGE_ROOT", "FNOS_KERNEL_ID", "FNOS_KERNEL_ROOT"]) {
             if (Object.hasOwn(required, key)) result[key] = required[key]; else delete result[key];
           }
           Object.assign(result, { HOME: dataDir, HERMES_HOME: dataDir, FNOS_KERNEL_UPDATE_JOB_TOKEN: held.token,
@@ -747,7 +777,7 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
             if (completed?.ok !== true) throw fail("acceptance-failed");
           } else {
             phase("updating");
-            await bootstrap.prepareUpdate(selected, { env: environment(selected), signal, prepareEnvironment: metadata?.prepareEnvironment, log: append });
+            await bootstrap.prepareUpdate(selected, { env: environment(selected), signal, prepareEnvironment: metadata?.prepareEnvironment, log: append, targetSha: job.targetSha });
             aborted(); unchanged(selected);
             const before = receiptFiles(dataDir), correlation = newId();
             const command = runtime.command(["update", "--yes", "--no-gateway-restart"], { selected });
@@ -756,10 +786,11 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
             const env = { ...command.env, ...environment(selected), HERMES_UPDATE_CORRELATION_ID: correlation };
             redact.add(env); aborted(); unchanged(selected);
             job.sourceMayHaveChanged = true; job.executionStartedAt = now(); save();
+            append("本步骤硬上限为 6 小时，连续 30 分钟无标准输出或错误输出将停止；停止时不主动清理已有下载缓存，能否续传取决于具体下载工具");
             const started = Date.now();
             updateAttempted = true;
             const result = await run(command.executable, command.args, { cwd: selected.root, env, signal,
-              onLine: (text, stream) => append(text, stream) });
+              ...LONG_KERNEL_PROCESS_OPTIONS, onLine: (text, stream) => append(text, stream) });
             const ended = Date.now();
             aborted(); unchanged(selected);
             if (result?.code !== 0) throw fail("acceptance-failed");
@@ -790,18 +821,21 @@ export function createKernelUpdateJob({ dataDir, varDir, runtime, bootstrap, che
       unchanged(selected);
     } catch (e) { caught = e; }
     finally {
+      clearInterval(progressTimer);
       // Also handles a proxy failure before/after its callback and partial pause.
       try { await restore(); } catch (e) { caught = e; }
       if (stopped || signal.aborted) caught = fail("job-interrupted");
       job.state = caught ? (stopped || signal.aborted ? "interrupted" : "failed") : "succeeded";
       job.finishedAt = now(); job.error = caught ? safeError(caught) : null;
       job.recoveryRequired ||= Boolean(caught && (job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored)));
+      if (servicesOnly(job)) job.recoveryRequired = false;
       const completed = job.action === "initialize" ? "更新环境已构建完成，新内核已启用；服务状态已恢复" : "内核更新完成，校验通过；服务状态已恢复";
-      try { append(job.error?.message || completed, caught ? "error" : "info"); save(); }
+      try { append(job.error?.message || completed, caught ? "error" : "info"); progress.finish(job.state); save(); }
       catch {
         storageError = safeError(fail("storage-unsafe")); job.state = stopped ? "interrupted" : "failed"; job.error = storageError;
         job.recoveryRequired ||= Boolean(job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored));
       }
+      progress = null;
       try { held.release(); maintenanceHeld?.release(); }
       catch { job.state = stopped ? "interrupted" : "failed"; job.error = safeError(fail("lock-unknown")); job.recoveryRequired = true; try { save(); } catch {} }
     }

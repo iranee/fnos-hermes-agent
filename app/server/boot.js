@@ -8,7 +8,7 @@
 // 加载失败：由本文件内置的兜底静态服务接管，API 一律返回 503 并附带加载错误。
 //
 // 为保证引导层足够稳定，这里只依赖运行时适配层与少量 Node 核心模块，
-// 不引入任何业务模块（channels / dashboard / primary-config 等）。
+// 不引入任何业务模块（channels / primary-config 等）。
 
 import { serve, file } from "./node-adapter.js";
 import { existsSync, unlinkSync, chmodSync, appendFileSync } from "fs";

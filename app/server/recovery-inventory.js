@@ -30,7 +30,7 @@ function page(offset, limit) {
  * folders.count 是该目录直接恢复的文件数；祖先目录可为 0，根目录使用 "."。
  * 缓存只保存最近一份 ZIP 的 stat 签名和真实 SHA256，不缓存日志或业务内容。
  */
-export function createRecoveryInventory({ dataDir, storage, run = runKernelProcess, protectedPaths = [] }) {
+export function createRecoveryInventory({ dataDir, storage, run = runKernelProcess, protectedPaths = [], userLayout = false }) {
   if (typeof dataDir !== "string" || !path.isAbsolute(dataDir) || typeof storage?.paths !== "function" || typeof run !== "function") {
     throw new TypeError("需要绝对 dataDir、storage.paths() 和进程执行函数");
   }
@@ -169,7 +169,7 @@ export function createRecoveryInventory({ dataDir, storage, run = runKernelProce
   function specFor(operation, name, paths) {
     const archiveDir = path.dirname(path.join(paths.backupDir, basename(name)));
     checkDirectory(archiveDir);
-    return { operation, name, dataDir, backupDir: paths.backupDir, directoryIdentity: directories.get(archiveDir),
+    return { operation, name, dataDir, userLayout, backupDir: paths.backupDir, directoryIdentity: directories.get(archiveDir),
       directoryAnchors: [...directories].map(([location, identity]) => ({ path: location, identity })),
       protectedPaths: [...protectedPaths, ...[paths.backupDir, paths.stateDir].filter(p => inside(dataDir, p))
         .map(p => path.relative(dataDir, p).split(path.sep).join("/"))] };
@@ -178,9 +178,9 @@ export function createRecoveryInventory({ dataDir, storage, run = runKernelProce
     async record({ name, createdAt, completedAt, version, complete, sha256, command, log }, context = {}) {
       basename(name);
       if (log !== undefined && typeof log !== "string") throw fail("record-invalid", "log 必须是后端已脱敏字符串", 400);
-      if (log !== undefined && Buffer.byteLength(log) > 1024 * 1024) throw fail("inventory-limit", "日志超过 1 MiB，未截断或保存", 400);
+      if (log !== undefined && Buffer.byteLength(log) > 1024 * 1024) throw fail("inventory-limit", "日志超过 1 MB，未截断或保存", 400);
       const payload = JSON.stringify({ name, createdAt, completedAt, version, complete, sha256, command, log });
-      if (Buffer.byteLength(payload) > MAX_REQUEST) throw fail("inventory-limit", "明细请求超过 8 MiB", 400);
+      if (Buffer.byteLength(payload) > MAX_REQUEST) throw fail("inventory-limit", "明细请求超过 8 MB", 400);
       return serial(async () => {
         cache = null;
         if (context.signal?.aborted) throw fail("aborted", "备份记录写入已取消", 409);

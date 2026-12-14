@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+
+ENTRY="$(readlink -f -- "${BASH_SOURCE[0]}")"
+
+# Ordinary services must not need Node, nor resolve this entry again through PATH.
+if [[ -z "${FNOS_GITHUB_ACCELERATOR:-}" || "${FNOS_GITHUB_ACCELERATOR_GIT:-}" != 1 ]]; then
+    SEARCH="${PATH-/usr/local/bin:/usr/bin:/bin}:"
+    while [[ "$SEARCH" == *:* ]]; do
+        DIRECTORY="${SEARCH%%:*}"
+        SEARCH="${SEARCH#*:}"
+        CANDIDATE="${DIRECTORY:-.}/git"
+        if [[ -f "$CANDIDATE" && -x "$CANDIDATE" && ! "$CANDIDATE" -ef "$ENTRY" ]]; then
+            exec "$CANDIDATE" "$@"
+        fi
+    done
+    printf '%s\n' 'git: system Git executable not found' >&2
+    exit 127
+fi
+
+APP_DIR="${APP_DIR:-${TRIM_APPDEST:-$(dirname -- "$ENTRY")/..}}"
+RUNTIME_DIR="${RUNTIME_DIR:-${TRIM_PKGVAR:-${VAR_DIR:-/var/apps/hermes-agent/var}}/runtime}"
+NODE_BIN="$RUNTIME_DIR/node/bin/node"
+if [[ ! -f "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
+    printf '%s\n' 'git: application Node runtime unavailable' >&2
+    exit 127
+fi
+exec "$NODE_BIN" "$APP_DIR/server/github-git.js" "$@"

@@ -413,17 +413,24 @@ export function createWebappRuntime({ control, startGateway, stopGateway, basePa
     if (live.pid) await assertIdle();
     const result = await control("external-configure", payload);
     if (typeof result?.changed !== "boolean") throw new WebappError("Gateway did not confirm the WebApp configuration write");
-    const config = await settings(true);
     const restart = result.changed && !!live.pid;
-    if (restart) {
-      await restartRunning(live, { allowUnavailable: true });
-      if (config.enabled === true) await waitFor();
-      else await waitGateway();
+    // 到这里配置已经写入；之后读回或重启失败不等于没保存，标出来免得用户再改一遍密码。
+    try {
+      const config = await settings(true);
+      if (restart) {
+        await restartRunning(live, { allowUnavailable: true });
+        if (config.enabled === true) await waitFor();
+        else await waitGateway();
+      }
+      const external = config.external === true;
+      return { ok: true, changed: result.changed, restarted: restart, external,
+        host: external ? (IPV4.test(config.host) && config.host !== "0.0.0.0" ? config.host : "0.0.0.0") : "",
+        host_available: config.host_available !== false, host_supported: config.host_supported === true };
+    } catch (error) {
+      error.auth_saved = true;
+      error.restart_required = restart;
+      throw error;
     }
-    const external = config.external === true;
-    return { ok: true, changed: result.changed, restarted: restart, external,
-      host: external ? (IPV4.test(config.host) && config.host !== "0.0.0.0" ? config.host : "0.0.0.0") : "",
-      host_available: config.host_available !== false, host_supported: config.host_supported === true };
   }
   return {
     status,

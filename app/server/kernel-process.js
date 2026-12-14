@@ -2,12 +2,18 @@ import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 
+export const LONG_KERNEL_PROCESS_OPTIONS = Object.freeze({
+  timeoutMs: 6 * 60 * 60 * 1000,
+  idleTimeoutMs: 30 * 60 * 1000,
+});
+
 const MESSAGES = {
   "process-options": "Invalid kernel process options",
   "process-spawn": "Cannot start kernel process",
   "process-exit": "Kernel process exited unsuccessfully",
   "process-aborted": "Kernel process was interrupted",
   "process-timeout": "Kernel process timed out",
+  "process-idle-timeout": "Kernel process timed out waiting for output",
   "process-output-limit": "Kernel process output exceeded its byte limit",
   "process-log-failed": "Kernel process output consumer failed",
   "process-cleanup": "Cannot confirm kernel process cleanup",
@@ -91,20 +97,23 @@ exit $rc
  * Returned output is NOT redacted: callers must never persist it without filtering.
  * maxBuffer is a combined stdout/stderr byte budget (default 8 MiB). Overflow
  * aborts, rather than keeping an unbounded stream or silently accepting truncation.
+ * idleTimeoutMs optionally limits time without stdout/stderr bytes, not complete lines.
+ * Output refreshes only the idle deadline; timeoutMs remains a fixed hard limit.
  */
 export function runKernelProcess(executable, args, { cwd, env, signal,
-  timeoutMs = 30 * 60 * 1000, onLine = () => {}, maxBuffer = 8 * 1024 * 1024 } = {}) {
+  timeoutMs = 30 * 60 * 1000, idleTimeoutMs, onLine = () => {}, maxBuffer = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     if (typeof executable !== "string" || !executable || executable.includes("\0") ||
         !Array.isArray(args) || args.some(x => typeof x !== "string" || x.includes("\0")) ||
         typeof cwd !== "string" || !path.isAbsolute(cwd) || typeof env !== "object" || !env ||
         !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647 ||
+        (idleTimeoutMs !== undefined && (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1 || idleTimeoutMs > 2147483647)) ||
         !Number.isSafeInteger(maxBuffer) || maxBuffer < 1 || maxBuffer > 64 * 1024 * 1024 ||
         typeof onLine !== "function" || (signal && typeof signal.addEventListener !== "function")) {
       reject(failure("process-options")); return;
     }
     if (signal?.aborted) { reject(failure("process-aborted")); return; }
-    let child, timer, killTimer, drainTimer, error, settled = false, closed = false;
+    let child, timer, idleTimer, killTimer, drainTimer, error, settled = false, closed = false;
     let groupReleased = false, stopping = false, exitCode, bytes = 0;
     const output = { stdout: [], stderr: [] };
     const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
@@ -120,7 +129,7 @@ export function runKernelProcess(executable, args, { cwd, env, signal,
     function finish() {
       if (settled || !closed || killTimer) return;
       settled = true;
-      clearTimeout(timer); clearTimeout(drainTimer);
+      clearTimeout(timer); clearTimeout(idleTimer); clearTimeout(killTimer); clearTimeout(drainTimer);
       signal?.removeEventListener("abort", abort);
       if (error) reject(error);
       else if (exitCode !== 0) reject(failure("process-exit", exitCode));
@@ -131,6 +140,7 @@ export function runKernelProcess(executable, args, { cwd, env, signal,
       if (reason && !error) error = failure(reason);
       if (stopping) return;
       stopping = true;
+      clearTimeout(timer); clearTimeout(idleTimer);
       if (process.platform === "win32") {
         // Terminating this owned supervisor closes its private Job Object.
         if (child?.pid && child.exitCode === null) child.kill();
@@ -195,6 +205,7 @@ export function runKernelProcess(executable, args, { cwd, env, signal,
     } catch { reject(failure("process-spawn")); return; }
     for (const stream of ["stdout", "stderr"]) {
       child[stream].on("data", chunk => {
+        if (chunk.length && !stopping && !settled) idleTimer?.refresh();
         bytes += chunk.length;
         if (bytes > maxBuffer) { stop("process-output-limit"); return; }
         if (!error) { output[stream].push(chunk); lines(decoders[stream].write(chunk), stream); }
@@ -207,6 +218,7 @@ export function runKernelProcess(executable, args, { cwd, env, signal,
     child.on("close", code => { exitCode = code; closed = true; finish(); });
     signal?.addEventListener("abort", abort, { once: true });
     timer = setTimeout(() => stop("process-timeout"), timeoutMs);
+    if (idleTimeoutMs !== undefined) idleTimer = setTimeout(() => stop("process-idle-timeout"), idleTimeoutMs);
     if (signal?.aborted) abort();
   });
 }

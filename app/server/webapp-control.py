@@ -55,7 +55,7 @@ def source_kernel_root():
         kernel_id = os.environ.get("FNOS_KERNEL_ID", "")
         if not re.fullmatch(r"[a-f0-9]{32}", kernel_id):
             raise ValueError("FNOS_KERNEL_ID must be 32 lowercase hex characters")
-        data = Path(os.environ.get("DATA_DIR", ""))
+        data = Path(os.environ.get("RUNTIME_DIR", os.environ.get("DATA_DIR", "")))
         selected = Path(os.environ.get("FNOS_KERNEL_ROOT", ""))
         if not data.is_absolute() or data == Path(data.anchor) or not selected.is_absolute():
             raise ValueError("DATA_DIR and FNOS_KERNEL_ROOT must be explicit absolute directories")
@@ -175,59 +175,11 @@ def webapp_version(ready):
         return None
 
 
-def dashboard_assets_ready():
-    root = source_kernel_root()
-    if root is not None:
-        return source_assets_ready(root, "web", root / "hermes_cli" / "web_dist")
-    from hermes_cli.config import get_project_root
-
-    root = get_project_root()
-    dist = root / "hermes_cli" / "web_dist"
-    if not (root / ".fnos-runtime.json").is_file():
-        # A kernel found on the device without a package receipt has no file list to compare.
-        return (dist / "index.html").is_file()
-    try:
-        receipt = json.loads((root / ".fnos-runtime.json").read_text(encoding="utf-8"))
-        files = receipt["dashboard"]["files"]
-        if "index.html" not in files or "hermes-build.json" not in files:
-            return False
-        if {p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()} != set(files):
-            return False
-        for name, expected in files.items():
-            path = dist / name
-            if not path.resolve().is_relative_to(dist.resolve()) or path.is_symlink():
-                return False
-            with path.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                    return False
-        return True
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
 def gate_engaging_url(value):
     if not isinstance(value, str) or not value.strip():
         return ""
     host = (urlsplit(value.strip()).hostname or "").lower()
     return value.strip() if host and host not in LOOPBACK_HOSTS else ""
-
-
-def environment_public_url(name):
-    if gate_engaging_url(os.environ.get(name, "")):
-        raise ControlError(f"{name} in the environment forces a separate sign-in; remove it from .env and restart", 409)
-
-
-def drop_public_urls(config):
-    changed = False
-    for section in ("webapp", "dashboard"):
-        value = config.get(section)
-        # 外部访问开启时，WebApp 的公开地址是用户有意保留的反代地址。
-        if section == "webapp" and isinstance(value, dict) and external_host(value.get("host")):
-            continue
-        if isinstance(value, dict) and "public_url" in value:
-            value.pop("public_url")
-            changed = True
-    return changed
 
 
 def wildcard_host(value):
@@ -849,6 +801,21 @@ def listener_status(home):
                        "reason": status.get("reason"), "control_ready": status.get("control_ready") is True}}
 
 
+def discard_foreign_runtime_status(home):
+    # 资料目录搬过家后这份运行状态还记着原目录，内核只续写不改目录，会一直认不出自己的 Gateway。
+    path = Path(home) / "gateway_state.json"
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8")).get("hermes_home")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    if Path(recorded).expanduser().resolve(strict=False) == Path(home).expanduser().resolve(strict=False):
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
 def configure_default(home):
     from gateway.status import get_running_pid
     from gateway.webapp_listener import configured_port
@@ -859,6 +826,7 @@ def configure_default(home):
             raise ControlError("Gateway is already running; default settings were not changed", 409)
 
     require_stopped()
+    stale = discard_foreign_runtime_status(home)
     snapshot = default_config_snapshot(home)
     documents, _ = snapshot
     config, managed, effective = documents
@@ -866,7 +834,8 @@ def configure_default(home):
     # user/managed keys express an existing choice, not those schema defaults.
     blocks = [config_block(document, "webapp") for document in (config, managed)]
     if any("enabled" in block for block in blocks):
-        return {"changed": False, **external_bind(config_block(effective, "webapp").get("host"))}
+        return {"changed": False, "stale_status_discarded": stale,
+                **external_bind(config_block(effective, "webapp").get("host"))}
     address = config_block(effective, "webapp")
     if (address.get("host", "127.0.0.1") != "127.0.0.1"
             or configured_port(address.get("port", 9120)) is None
@@ -885,7 +854,7 @@ def configure_default(home):
             updated.setdefault(key, value)
     config["webapp"] = updated
     atomic_config_replace(home / "config.yaml", config)
-    return {"changed": True, "external": False}
+    return {"changed": True, "external": False, "stale_status_discarded": stale}
 
 
 def execute(home, action, payload):
@@ -902,40 +871,6 @@ def execute(home, action, payload):
     from gateway.webapp_listener import webapp_settings
     from gateway.status import get_running_pid
 
-    if action == "dashboard-settings":
-        from hermes_cli.dashboard_auth.prefix import resolve_public_url
-
-        if not isinstance(payload, dict) or set(payload) - {"port"}:
-            raise ValueError("dashboard-settings takes only an optional port")
-        port = valid_port(payload.get("port", 9119), "Dashboard port")
-        url = resolve_public_url() or ""
-        error = ""
-        if gate_engaging_url(url):
-            error = "A Dashboard public URL is configured and would force a separate sign-in; start Dashboard again to reset it"
-        ready = dashboard_assets_ready()
-        if not ready and source_kernel_root() is not None:
-            error = error or "Official source Dashboard assets are missing, stale or unverifiable; complete the official source build with PM-managed Node"
-        metadata = {}
-        if ready:
-            try:
-                identity = runtime_version()
-                metadata["runtime_version"] = {key: identity[key] for key in ("version", "releaseDate", "commit")}
-            except (ImportError, OSError, KeyError, ControlError):
-                pass
-        return {"host": "127.0.0.1", "port": port, "public_url": url, "error": error,
-                "assets_ready": ready, **metadata}
-    if action == "dashboard-prepare":
-        if not dashboard_assets_ready():
-            if source_kernel_root() is not None:
-                raise ControlError("Official source Dashboard assets are missing, stale or unverifiable; complete the official source build with PM-managed Node")
-            raise ControlError("Official Dashboard assets are missing or changed; install the complete application package")
-        environment_public_url("HERMES_DASHBOARD_PUBLIC_URL")
-        path = home / "config.yaml"
-        config = require_readable_config_before_write(path)
-        changed = drop_public_urls(config)
-        if changed:
-            atomic_config_replace(path, config)
-        return {"ready": True, "changed": changed}
     if action == "check":
         if not assets_ready():
             if source_kernel_root() is not None:
@@ -1037,7 +972,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True)
     parser.add_argument("action", choices=["version", "check", "configure", "configure-default", "idle", "settings", "status", "launch",
-                                            "dashboard-prepare", "dashboard-settings",
                                             "listener-settings", "configure-ports", "listener-status",
                                             "external-settings", "external-configure"])
     args = parser.parse_args()
@@ -1048,9 +982,6 @@ def main():
         load_dotenv(home / ".env", override=False)
         if args.action in ("configure", "external-configure", "configure-ports"):
             payload = json.load(sys.stdin)
-        elif args.action == "dashboard-settings" and not sys.stdin.isatty():
-            body = sys.stdin.read()
-            payload = json.loads(body) if body.strip() else {}
         else:
             payload = {}
         if not isinstance(payload, dict):

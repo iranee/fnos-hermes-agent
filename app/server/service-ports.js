@@ -2,8 +2,8 @@ import net from "node:net";
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-export const SERVICE_PORTS = { gateway: 8642, dashboard: 9119, webapp: 9120 };
-const alternatives = { gateway: 28642, dashboard: 29119, webapp: 29120 };
+export const SERVICE_PORTS = { gateway: 8642, webapp: 9120 };
+const alternatives = { gateway: 28642, webapp: 29120 };
 const names = Object.keys(SERVICE_PORTS);
 
 export function validPort(value) {
@@ -68,11 +68,12 @@ export function createServicePorts({ varDir, env = process.env, log = () => {}, 
       try { unlinkSync(temporary); } catch (error) { if (error.code !== "ENOENT") throw error; }
     }
   }
-  const preferences = {};
+  const preferences = {}, reservations = new Set();
   function adopt(name, port) {
     get(name);
     if (!validPort(port)) throw new Error(`Invalid ${name} listener port`);
     selected[name] = port;
+    reservations.delete(name);
     if (changes[name] && changes[name].to !== port) delete changes[name];
   }
   function confirm(name, port = get(name)) {
@@ -91,21 +92,21 @@ export function createServicePorts({ varDir, env = process.env, log = () => {}, 
     }
     if (previous && previous !== port) {
       log(`[ports] ${name} 端口 ${previous} 已被占用，已切换到 ${port}${name === "webapp" ? "；外部访问请使用面板显示的新地址" : ""}`);
+    } else if (before && before.port !== port && port === preferred) {
+      log(`[ports] ${name} 端口 ${port} 可用，已从 ${before.port} 换回`);
     }
   }
-  function choose(name, { host = "127.0.0.1", preferred, exclude = [] } = {}) {
+  function choose(name, { host = "127.0.0.1", exclude = [] } = {}) {
     const run = queue.then(async () => {
       get(name);
-      if (preferred !== undefined && !validPort(preferred)) throw new Error(`Invalid ${name} preferred port`);
-      const preference = requested[name] || preferred || confirmed[name]?.preferred || SERVICE_PORTS[name];
+      // 每次启动先试默认端口（或环境变量指定的端口），空出来就换回去。
+      const preference = requested[name] || SERVICE_PORTS[name];
       const saved = confirmed[name];
-      const reuse = saved && (!requested[name] || saved.preferred === requested[name]) &&
-        (preferred === undefined || preferred === saved.port || preferred === saved.preferred);
-      preferences[name] = reuse ? saved.preferred : preference;
-      const first = reuse ? selected[name] : preference;
+      preferences[name] = preference;
       const occupied = new Set(exclude);
-      for (const other of names) if (other !== name) occupied.add(selected[other]);
-      const candidates = [first, preference, alternatives[name]];
+      // 历史端口不占位；真实监听由探测确认，尚未启动的选择临时预留。
+      for (const other of reservations) if (other !== name) occupied.add(selected[other]);
+      const candidates = [preference, ...(saved ? [saved.port] : []), alternatives[name]];
       for (let index = 1; index <= 32; index++) candidates.push(alternatives[name] + index);
       const hosts = new Set([host]);
       if (!["127.0.0.1", "localhost", "0.0.0.0", "::", "::1"].includes(host)) hosts.add("127.0.0.1");
@@ -115,8 +116,9 @@ export function createServicePorts({ varDir, env = process.env, log = () => {}, 
         for (const address of hosts) if (!await available(candidate, address)) { free = false; break; }
         if (!free) continue;
         selected[name] = candidate;
-        if (candidate !== first) changes[name] = { from: first, to: candidate };
-        else if (changes[name]?.to !== candidate) delete changes[name];
+        reservations.add(name);
+        if (candidate !== preference) changes[name] = { from: preference, to: candidate };
+        else delete changes[name];
         return candidate;
       }
       throw new Error(`${name} 没有可用端口，请释放占用后重试`);

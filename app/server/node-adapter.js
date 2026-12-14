@@ -244,9 +244,7 @@ function serve(config) {
       response = await config.fetch(request, serveInstance);
       const options = pendingData.get(request);
       const pathname = new URL(request.url).pathname.replace(/^\/app\/[^/]+/, "") || "/";
-      const legacy = pathname === "/api/chat/ws" ||
-        ["/proxy/dashboard/api/ws", "/proxy/dashboard/api/events", "/proxy/dashboard/api/pty"]
-          .some((prefix) => pathname.startsWith(prefix));
+      const legacy = pathname === "/api/chat/ws";
       if (socket.destroyed || stopping) {
         response?.body?.cancel().catch(() => {});
         return;

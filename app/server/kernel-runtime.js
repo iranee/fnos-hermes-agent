@@ -32,11 +32,12 @@ function optional(value) {
   try { return lstatSync(value); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
 
-export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env }) {
+export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, varDir, env = process.env }) {
   appDir = absolute(appDir, "APP_DIR");
   dataDir = absolute(dataDir, "DATA_DIR");
+  const runtimeRoot = absolute(runtimeDir, "RUNTIME_DIR");
   varDir = absolute(varDir, "VAR_DIR");
-  const kernels = path.join(dataDir, ".hermes-src");
+  const kernels = path.join(runtimeRoot, ".hermes-src");
   const activeFile = path.join(kernels, "active.json");
   const adapter = path.join(appDir, "server", "fnos-runtime.py");
 
@@ -54,11 +55,11 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
   // A selection whose code has been deleted is recoverable. Existing links/special
   // files are corruption, even when the entry point has disappeared.
   function deletedSource(root, git = false) {
-    if (!within(dataDir, root)) return false;
-    plainPath(dataDir, root, { missing: true });
-    plainPath(dataDir, path.join(root, "hermes_cli"), { missing: true });
+    if (!within(runtimeRoot, root)) return false;
+    plainPath(runtimeRoot, root, { missing: true });
+    plainPath(runtimeRoot, path.join(root, "hermes_cli"), { missing: true });
     if (git) {
-      for (const relative of [".git", ".hermes", ".hermes/bin"]) plainPath(dataDir, path.join(root, relative), { missing: true });
+      for (const relative of [".git", ".hermes", ".hermes/bin"]) plainPath(runtimeRoot, path.join(root, relative), { missing: true });
       const launcher = path.join(root, ".hermes/bin/hermes");
       if (optional(launcher)) regular(launcher, true);
     }
@@ -67,10 +68,10 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
     regular(main);
     return false;
   }
-  const packageAt = root => ({ kind: "package", id: "package", root, launcher: path.join(dataDir, "venv", "bin", "hermes") });
+  const packageAt = root => ({ kind: "package", id: "package", root, launcher: path.join(runtimeRoot, "venv", "bin", "hermes") });
   // Only a registered copy is checked against its receipt; every other location just needs the code.
   function registered(selection) {
-    const store = path.join(dataDir, "packaged-kernels"), pointer = path.join(store, "active.json");
+    const store = path.join(runtimeRoot, "packaged-kernels"), pointer = path.join(store, "active.json");
     const state = selection ?? JSON.parse(readFileSync(pointer, "utf8"));
     const keys = ["schema", "owner", "commit", "tag", "receipt_sha256"];
     if (!state || Object.keys(state).length !== keys.length || keys.some(key => !Object.hasOwn(state, key)) ||
@@ -102,7 +103,7 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
   function* candidates() {
     try { yield registered(); } catch { /* An unusable registration is not a reason to refuse the code beside it. */ }
     yield path.join(appDir, "hermes-src");
-    const store = path.join(dataDir, "packaged-kernels");
+    const store = path.join(runtimeRoot, "packaged-kernels");
     const pinned = /^HERMES_COMMIT=([a-f0-9]{40})\r?$/m.exec(text(path.join(appDir, "config", "bootstrap", "hermes-version.env")))?.[1];
     const stored = names(store).filter(name => name !== "active.json");
     for (const name of [...stored.filter(name => name === pinned), ...stored.filter(name => name !== pinned)]) {
@@ -127,7 +128,8 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
     } catch { return false; }
   }
   function resolve({ sourceOnly = false } = {}) {
-    if (optional(dataDir)) directory(dataDir); // Missing DATA is recoverable; a linked DATA is not.
+    if (optional(dataDir)) directory(dataDir);
+    if (optional(runtimeRoot)) directory(runtimeRoot); // Missing runtime is recoverable; a linked root is not.
     const parent = optional(kernels);
     if (parent && !parent.isDirectory()) throw new Error("Kernel storage is not a real directory");
     const active = parent && optional(activeFile);
@@ -160,7 +162,7 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
   function selectionState(sourceOnly = false) {
     const selected = resolve({ sourceOnly });
     const pointers = [".hermes-src", "packaged-kernels"].map(store => {
-      const file = path.join(dataDir, store, "active.json");
+      const file = path.join(runtimeRoot, store, "active.json");
       return [file, selectionIdentity(file)];
     });
     const absent = missing(selected);
@@ -299,10 +301,10 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
     } else if (selected.kind === "package") {
       if (selected.root !== registered(choice) || !same(packageAt(selected.root), selected)) throw new Error("Invalid recovered package selection");
       if (optional(activeFile) && !initial.recoverable) throw new Error("A source kernel is still selected");
-      store = path.join(dataDir, "packaged-kernels");
+      store = path.join(runtimeRoot, "packaged-kernels");
     } else throw new Error("Invalid recovered kernel kind");
-    plainPath(dataDir, store);
-    plainPath(dataDir, kernels, { missing: true });
+    plainPath(runtimeRoot, store);
+    plainPath(runtimeRoot, kernels, { missing: true });
     mkdirSync(kernels, { recursive: true, mode: 0o700 });
     const publicationLock = path.join(kernels, ".selection-publish.lock");
     mkdirSync(publicationLock, { mode: 0o700 });
@@ -380,15 +382,15 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
       }
     }
     for (const name of CLEAN_ENV) delete result[name];
-    Object.assign(result, { APP_DIR: appDir, DATA_DIR: dataDir, VAR_DIR: varDir, HOME: dataDir,
+    Object.assign(result, { APP_DIR: appDir, DATA_DIR: dataDir, RUNTIME_DIR: runtimeRoot, VAR_DIR: varDir, HOME: dataDir,
       USERPROFILE: dataDir, HERMES_HOME: dataDir, PYTHONNOUSERSITE: "1",
       PYTHONIOENCODING: "utf-8", XDG_CONFIG_HOME: path.join(dataDir, ".config"), XDG_CACHE_HOME: path.join(dataDir, ".cache"),
       XDG_DATA_HOME: path.join(dataDir, ".local", "share"), XDG_STATE_HOME: path.join(dataDir, ".local", "state") });
-    const node = path.join(dataDir, "node", "bin", "node");
+    const node = path.join(runtimeRoot, "node", "bin", "node");
     const hasNode = optional(node) && statSync(node).isFile() && (statSync(node).mode & 0o111);
     const bins = [path.join(appDir, "bin")];
     if (selected.kind === "package") {
-      bins.push(path.join(dataDir, "venv", "bin"));
+      bins.push(path.join(runtimeRoot, "venv", "bin"));
       Object.assign(result, { PYTHONPATH: selected.root, HERMES_INSTALL_ROOT: selected.root,
         ...(selected.root !== path.join(appDir, "hermes-src") ? { FNOS_PACKAGE_ROOT: selected.root } : {}),
         HERMES_TUI_DIR: path.join(appDir, "tui"),
@@ -401,7 +403,9 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
     }
     if (hasNode) bins.push(path.dirname(node));
     const inherited = (result.PATH || "").split(path.delimiter).filter(dir => dir &&
-      dir !== path.join(dataDir, "venv", "bin") && !dir.startsWith(kernels + path.sep));
+      ![runtimeRoot, dataDir].some(root => dir === path.join(root, "venv", "bin") ||
+        dir === path.join(root, "node", "bin") || dir === path.join(root, "bin") ||
+        [".hermes-src", "packaged-kernels", "tools", "installs", "python"].some(name => within(path.join(root, name), dir))));
     result.PATH = [...new Set([...bins, ...inherited])].join(path.delimiter);
     return result;
   }
@@ -416,10 +420,11 @@ export function createKernelRuntime({ appDir, dataDir, varDir, env = process.env
       argv = ["--run-module", "fnos_app_runtime", helper, ...args];
     } else if (selected.kind === "package") {
       if (missing(selected)) throw Object.assign(new Error(KERNEL_MISSING), { code: "kernel-missing", status: 409 });
-      executable = path.join(dataDir, "venv", "bin", "python");
+      executable = path.join(runtimeRoot, "venv", "bin", "python");
       argv = helper ? [path.join(appDir, "server", `${helper}.py`), ...args] : ["-m", "hermes_cli.main", ...args];
     }
     return { executable, args: argv, cwd: selected.kind === "source" ? selected.root : dataDir, env: environment(selected), selected };
   }
-  return { resolve, generation, prepareAdapter, publishInitial, publishRecovery, captureSelection, assertSelection, environment, command, missing, locations, activeFile };
+  return { resolve, generation, prepareAdapter, publishInitial, publishRecovery, captureSelection, assertSelection, environment, command, missing, locations, activeFile,
+    runtimeDir: runtimeRoot, dataDir };
 }

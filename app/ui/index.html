@@ -209,13 +209,13 @@
     .webapp-facts .fact-secondary{font-size:11px;color:var(--text3);margin-left:auto}
     .webapp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
     .webapp-actions .btn{width:100%}
-    #viewSettings .card-head{flex-wrap:wrap;gap:8px}
-    #viewSettings .card-body{padding:10px 12px}
-    .surface-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
-    #webappOpen[aria-disabled="true"],#dashboardOpen[aria-disabled="true"]{cursor:not-allowed}
-    /* 设置页按钮状态只有三种外观：可用＝实底，不可用＝空心灰字，进行中＝原色加脉冲图标 */
-    #viewSettings .btn:disabled:not([aria-busy="true"]):not(.is-running),#viewSettings .btn[aria-disabled="true"],
-    [theme-mode="dark"] #viewSettings .btn:disabled:not([aria-busy="true"]):not(.is-running){opacity:1;background:transparent;color:var(--text2);border:1px solid var(--border);box-shadow:none}
+    :is(#viewSettings,#viewProxy) .card-head{flex-wrap:wrap;gap:8px}
+    :is(#viewSettings,#viewProxy) .card-body{padding:10px 12px}
+    .surface-grid{display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:10px}
+    #webappOpen[aria-disabled="true"]{cursor:not-allowed}
+    /* 设置页与加速页按钮状态只有三种外观：可用＝实底，不可用＝空心灰字，进行中＝原色加脉冲图标 */
+    :is(#viewSettings,#viewProxy) .btn:disabled:not([aria-busy="true"]):not(.is-running),:is(#viewSettings,#viewProxy) .btn[aria-disabled="true"],
+    [theme-mode="dark"] :is(#viewSettings,#viewProxy) .btn:disabled:not([aria-busy="true"]):not(.is-running){opacity:1;background:transparent;color:var(--text2);border:1px solid var(--border);box-shadow:none}
     .surface-grid .card{margin-bottom:0;display:flex;flex-direction:column}
     .surface-grid .card-body{flex:1;display:flex;flex-direction:column}
     .surface-grid .webapp-actions{margin-top:auto;padding-top:4px;grid-auto-rows:minmax(44px,auto)}
@@ -255,7 +255,8 @@
       margin-bottom:10px;overflow:hidden}
     .card-head{padding:8px 12px;border-bottom:1px solid var(--border);display:flex;
       align-items:center;justify-content:space-between;gap:8px}
-    #webappCard>.card-head,#dashboardCard>.card-head,#webappExternalCard>.card>.card-head,#updProxyCard>.card-head,#hermesVersionCard>.card-head{height:60px;min-height:60px;max-height:60px;box-sizing:border-box;flex-shrink:0}
+    #hermesVersionCard>.card-head{height:60px;min-height:60px;max-height:60px;box-sizing:border-box;flex-shrink:0}
+    .service-status-head,.compact-card-head{min-height:49px;box-sizing:border-box}
     .card-title{font-size:13px;font-weight:600;color:var(--text2)}
     .webapp-service-state{display:inline-flex;align-items:center;gap:6px}
     .external-access-indicator{display:inline-flex;align-items:center;color:var(--blue);flex-shrink:0}
@@ -367,13 +368,20 @@
     .ch-modal-foot:empty{display:none}
     /* 保存/完成均预留“保存中…”的宽度，含扫码后的确认按钮。 */
     .btn.ch-save-btn{width:96px;flex:0 0 96px}
+    /* 说明独占一行，按钮固定三等分宽度，最多三个排在同一行，文字过长时在按钮内换行 */
+    .ch-modal-foot>span{flex:1 0 100%}
+    .ch-modal-foot>.btn,.ch-modal-foot>.btn.ch-save-btn{flex:0 0 calc((100% - 16px)/3);width:auto;min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;justify-content:center;text-align:center;line-height:1.3}
 
     /* ─── 服务卡片 ─── */
-    .svcs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
-    /* 常规宽度两行两列，极窄屏整组换行，单个按钮文案不折行。 */
-    #cardActions{display:flex;flex-direction:column}
-    #cardActions .svc-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:center;margin-top:0}
-    #cardActions .svc-actions .btn{width:100%;min-width:0;min-height:44px;padding:8px 6px;gap:5px;white-space:nowrap}
+    .svcs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"system webapp" "actions gateway";gap:8px;margin-bottom:10px}
+    #cardSys{grid-area:system;min-height:112px}
+    #cardWebapp{grid-area:webapp;min-height:112px}
+    #cardGw{grid-area:gateway;min-height:100px}
+    #cardActions{grid-area:actions;min-height:100px}
+    @media(max-width:860px){.svcs{grid-template-columns:minmax(0,1fr);grid-template-areas:"gateway" "webapp" "system" "actions"}}
+    #cardActions{display:flex;flex-direction:column;container-type:inline-size}
+    #cardActions .svc-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-content:center;margin-top:0}
+    #cardActions .svc-actions .btn{width:100%;min-width:0;min-height:44px;padding:8px 4px;gap:5px;white-space:nowrap;justify-content:center}
     .btn.service-control{min-height:44px;white-space:nowrap}
     .btn.service-control svg{width:18px;height:18px;flex-shrink:0}
     .btn.service-control[data-action="start"]{--control-bg:#22a447;--control-ink:#07190c;--control-hover:#299c48}
@@ -400,20 +408,59 @@
     #updProxyCard summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     #updProxyCard .upd-note:empty,#updProxyResult:empty{display:none}
     #updProxyCard .upd-note{color:var(--text2)}
+    #updGithubCard{overflow:visible}
+    #updGithubCard .upd-actions{max-width:none;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:8px}
+    #updGithubCard .btn{min-height:44px;white-space:normal;line-height:1.5}
+    #updGithubCard .upd-password{position:relative;display:block;min-width:0}
+    #updGithubUrl{height:44px;min-width:0;padding-right:92px;font-family:var(--font);font-size:16px}
+    #updGithubCombo #updGithubClear,#updGithubCombo #updGithubChoose{position:absolute;top:1px;width:44px;min-width:44px;height:42px;min-height:42px;padding:0;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--text2);border:0;border-radius:0;box-shadow:none;transform:none}
+    #updGithubCombo #updGithubClear{right:45px}
+    #updGithubCombo #updGithubChoose{right:1px;border-radius:0 6px 6px 0}
+    #updGithubCombo #updGithubClear:hover:not(:disabled),#updGithubCombo #updGithubChoose:hover:not(:disabled){background:var(--bg-hover);color:var(--text)}
+    #updGithubCombo #updGithubClear:disabled,#updGithubCombo #updGithubChoose:disabled{background:transparent;color:var(--text3);border:0;cursor:not-allowed}
+    #updGithubCombo svg{width:16px;height:16px;flex-shrink:0;transition:transform .15s}
+    #updGithubCombo #updGithubChoose[aria-expanded="true"] svg{transform:rotate(180deg)}
+    #updGithubHistory{position:absolute;z-index:20;top:48px;left:0;right:0;max-height:200px;overflow:auto;padding:4px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px var(--border)}
+    #updGithubHistory[hidden]{display:none}
+    .github-option{display:block;width:100%;padding:10px 8px;text-align:left;font:inherit;color:var(--text);background:transparent;border:0;border-radius:5px;overflow-wrap:anywhere;cursor:pointer}
+    .github-option:hover,.github-option[aria-selected="true"]{background:var(--bg-hover)}
+    #updGithubHelp,#updGithubTestDetails{margin-top:8px;font-size:12px;color:var(--text2)}
+    #updGithubHelp summary,#updGithubTestDetails summary{cursor:pointer;width:fit-content}
+    #updGithubTestDetails summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    #updGithubHelp .upd-note{margin:6px 0 0}
+    #updGithubTestDetailText{white-space:pre-wrap;font-family:var(--font-mono)}
+    #updGithubCard .upd-note{color:var(--text2);line-height:1.6}
+    #updGithubCard .upd-note:empty,#updGithubResult:empty,#updGithubDiagnosis[hidden],#updGithubTestDetails[hidden]{display:none}
+    #updGithubDiagnosis{grid-template-columns:repeat(3,minmax(0,1fr))}
+    @media(max-width:540px){#updGithubDiagnosis{grid-template-columns:1fr}}
     .external-access-section{margin-bottom:10px}
     .external-access-section>.card{margin-bottom:0}
     #webappExternalCard .external-switch{display:flex;align-items:center;gap:10px;min-height:32px;font-size:13px;color:var(--text)}
     #webappExternalCard .external-switch label[for]{cursor:pointer}
     #webappExternalCard .toggle-switch input:focus-visible+.toggle-track{outline:2px solid var(--accent);outline-offset:2px}
     #webappExternalCard .toggle-switch:has(input:disabled){opacity:.4;cursor:not-allowed}
-    #webappExternalAccount,#webappExternalEntry{margin-top:8px}
-    #webappExternalAccount[hidden],#webappExternalEntry[hidden]{display:none}
+    #webappExternalEntry{margin-top:8px}
+    #webappExternalEntry[hidden],#webappExternalHostField[hidden]{display:none}
     #webappExternalEntry .upd-password{min-width:0}
     #webappExternalEntry .upd-password input,#webappExternalEntry .upd-password select{min-width:0;flex:1}
     #webappExternalEntry .upd-password .btn{width:72px;min-width:72px;flex:0 0 72px;justify-content:center;padding:4px 8px;font-size:12px}
     #webappExternalCard .upd-field input,#webappExternalCard .upd-field select{background-color:var(--bg2)}
+    #webappExternalLayout{display:grid;grid-template-columns:minmax(0,1fr) 217px;align-items:center;padding:12px;border:1px solid var(--border-subtle);border-radius:var(--radius);background:var(--bg1)}
+    #webappExternalLayout .external-switch{grid-area:1/1;min-width:0;gap:8px;line-height:1.6;padding-right:12px}
+    #webappExternalCard #webappExternalSave{grid-area:1/2;justify-self:end;width:200px;min-width:0;white-space:nowrap;justify-content:center;transform:none}
+    #webappExternalFields{grid-area:2/1;align-self:stretch;display:grid;gap:8px;margin-top:12px;padding:12px 16px 0 0;border-top:1px solid var(--border-subtle)}
+    #webappExternalPasswordActions{grid-area:2/2;align-self:stretch;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:8px;align-items:end;margin-top:12px;padding:12px 0 0 16px;border-top:1px solid var(--border-subtle);border-left:1px solid var(--border-subtle)}
+    #webappExternalPasswordGenerate{grid-column:1/-1}
+    #webappExternalFields[hidden],#webappExternalPasswordActions[hidden]{display:none}
+    #webappExternalPasswordActions .btn{min-width:0;padding:6px;white-space:nowrap;justify-content:center}
+    #webappExternalCard .btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    #webappExternalCard #webappExternalSave{background:var(--green);color:var(--text-inverse);border-color:var(--green)}
+    #webappExternalCard #webappExternalSave:hover:not(:disabled){background:#2db84d;border-color:#2db84d}
+    #webappExternalCard #webappExternalSave:disabled{opacity:1;background:var(--green-bg);color:var(--green);border:1px solid var(--green)}
+    #webappExternalCard #webappExternalPasswordGenerate:not(:disabled){background:var(--accent-bg);color:var(--accent);border-color:var(--accent-border)}
+    #webappExternalCard #webappExternalPasswordGenerate:hover:not(:disabled){background:var(--accent);color:var(--text-inverse)}
+    #webappExternalHostField{margin-top:8px}
     #webappExternalHost{text-overflow:ellipsis}
-    @media(min-width:900px){#webappExternalAccount{grid-template-columns:repeat(3,minmax(0,1fr))}#webappExternalAccount .upd-wide{grid-column:auto}}
     #webappExternalEntry summary{cursor:pointer;min-height:44px;align-content:center;font-size:12px;color:var(--text2)}
     #webappExternalEntry summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     #webappExternalEntry{border-top:1px solid var(--border-subtle)}
@@ -422,14 +469,23 @@
     #webappExternalPortNote,#webappExternalOffNote{margin-top:12px}
     #webappExternalNote{color:var(--text2);white-space:pre-line}
     #webappExternalCard .upd-note:empty,#webappExternalResult:empty{display:none}
-    #webappExternalCard .external-control-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--border-subtle);border-radius:var(--radius);background:var(--bg1);margin-bottom:24px}
-    #webappExternalCard .external-control-row .external-switch{flex:1;min-width:0;gap:8px;line-height:1.6}
     #webappExternalCard .external-switch label[for]{min-width:0;overflow-wrap:anywhere}
-    #webappExternalCard #webappExternalSave{width:96px;min-width:96px;height:44px;flex:0 0 96px;white-space:nowrap;justify-content:center;transform:none;background:var(--bg2)}
-    #webappExternalCard #webappExternalSave:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     #webappExternalFeedback{min-width:0;font-size:12px;line-height:18px;color:var(--text2);overflow-wrap:anywhere;transition:opacity .4s}
     #webappExternalFeedback:empty{display:none}
-    @media(max-width:540px){#webappExternalCard .external-control-row{gap:8px;padding:8px}#webappExternalCard #webappExternalSave{width:72px;min-width:72px;flex-basis:72px}}
+    @media(max-width:600px){
+      #webappExternalLayout{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:8px;padding:8px}
+      #webappExternalLayout[data-open] .external-switch{grid-area:1/1/2/3;padding-right:0}
+      #webappExternalFields{grid-area:2/1/3/3;margin-top:8px;padding:0;border-top:0}
+      #webappExternalLayout[data-open]::after{content:"";grid-area:3/1/4/3;margin-top:12px;border-top:1px solid var(--border-subtle)}
+      #webappExternalPasswordActions{display:contents}
+      #webappExternalPasswordActions[hidden]{display:none}
+      #webappExternalPasswordGenerate{grid-area:4/1;margin-top:12px}
+      #webappExternalLayout[data-open] #webappExternalSave{grid-area:4/2;width:100%;margin-top:12px}
+      #webappExternalPasswordReveal{grid-area:5/1;margin-top:8px}
+      #webappExternalPasswordCopy{grid-area:5/2;margin-top:8px}
+      #webappExternalLayout:not([data-open]){grid-template-columns:minmax(0,1fr) 96px}
+      #webappExternalLayout:not([data-open]) #webappExternalSave{width:96px}
+    }
     #webappExternalFeedback[data-tone="ok"]{color:var(--green)}
     #webappExternalFeedback[data-fading]{opacity:0}
     @media(max-width:540px){#webappExternalEntry .upd-grid{grid-template-columns:1fr}}
@@ -459,7 +515,7 @@
     #kernelInitDialog .modal-foot{justify-content:flex-end}
     #kernelInitDialog .btn{min-height:44px;min-width:100px}
     @media(max-width:540px){#updProxyCard .proxy-main{grid-template-columns:minmax(0,1fr) 90px}#updProxyCard .proxy-host{grid-column:1/-1;grid-row:1}#updProxyHelp .upd-grid{grid-template-columns:1fr}}
-    @media(max-width:340px){#cardActions .svc-actions{grid-template-columns:1fr}}
+    @container(max-width:270px){#cardActions .svc-actions{grid-template-columns:1fr}}
     @media(prefers-reduced-motion:reduce){.service-control[aria-busy="true"] svg{animation:none}}
     .svc-detail{flex-wrap:wrap}
     .svc-d-val{overflow-wrap:anywhere;min-width:0}
@@ -610,10 +666,11 @@
     .prov-actions .btn-sm{flex:0 1 calc((100% - 12px)/3);min-width:0;text-align:center;padding:8px 4px;font-size:12px;white-space:nowrap;min-height:36px}
     /* ─── 模型卡片测试结果区域 ─── */
     .prov-test-result{font-size:11px;margin-top:6px;color:var(--text3)}
-    #viewModels .model-toolbar{flex-wrap:wrap;gap:8px}
-    #viewModels .model-toolbar .card-title{margin-right:auto}
+    #viewModels .model-toolbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}
+    #viewModels .model-toolbar .btn{width:100%;min-width:0;justify-content:center;white-space:normal;overflow-wrap:anywhere}
     #viewModels .model-summary{padding:10px 12px 0;color:var(--text3);font-size:12px;line-height:1.7}
     #viewModels .model-summary p{margin:0 0 5px}
+    #viewSettings .channel-summary{margin:0;padding:10px 12px 0;color:var(--text3);font-size:12px;line-height:1.7}
     #viewModels .model-tabs{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
     #viewModels .model-tabs [aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
     #viewModels .model-empty{grid-column:1/-1;text-align:center;padding:28px 12px;color:var(--text3);font-size:13px}
@@ -741,25 +798,25 @@
       .nav-item:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
       .nav-item svg{width:20px;height:20px}
       .nav-dot{position:absolute;top:4px;left:calc(50% + 6px);width:8px;height:8px;margin:0}
-      #viewSettings{overflow-wrap:anywhere}
-      #viewSettings .surface-grid{grid-template-columns:1fr;gap:10px;margin-bottom:10px}
-      #viewSettings .card,#viewSettings .card-body{min-width:0}
+      :is(#viewSettings,#viewProxy){overflow-wrap:anywhere}
+      :is(#viewSettings,#viewProxy) .surface-grid{grid-template-columns:1fr;gap:10px;margin-bottom:10px}
+      :is(#viewSettings,#viewProxy) .card,:is(#viewSettings,#viewProxy) .card-body{min-width:0}
       .card-head,.card-body{padding:8px 10px}
-      #viewSettings .card-head{padding:4px 10px}
-      #viewSettings .card-body{padding:8px 10px}
-      #viewSettings .card-head{gap:6px}
-      #viewSettings .surface-grid .card-head{flex-wrap:nowrap}
-      #viewSettings .surface-grid .card-title{flex:1;text-transform:none;letter-spacing:0;line-height:18px}
-      #viewSettings .card-title{font-size:12px;white-space:normal;overflow:visible;text-overflow:clip}
-      #viewSettings .upd-pill{max-width:100%;white-space:normal}
-      #viewSettings .webapp-facts{gap:6px 12px;margin:0 0 6px}
-      #viewSettings .webapp-facts dd{min-width:0;font-size:12px;line-height:1.5}
-      #viewSettings .webapp-facts .fact-secondary{font-size:11px}
-      #viewSettings .webapp-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:auto;padding-top:4px}
-      #viewSettings .surface-grid .webapp-actions .btn{min-height:44px}
-      #viewSettings .btn{min-width:44px;min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
-      #viewSettings .card-head .btn{padding:4px 6px}
-      #viewSettings .webapp-actions .btn{width:100%;padding:8px 6px}
+      :is(#viewSettings,#viewProxy) .card-head{padding:4px 10px}
+      :is(#viewSettings,#viewProxy) .card-body{padding:8px 10px}
+      :is(#viewSettings,#viewProxy) .card-head{gap:6px}
+      :is(#viewSettings,#viewProxy) .surface-grid .card-head{flex-wrap:nowrap}
+      :is(#viewSettings,#viewProxy) .surface-grid .card-title{flex:1;text-transform:none;letter-spacing:0;line-height:18px}
+      :is(#viewSettings,#viewProxy) .card-title{font-size:12px;white-space:normal;overflow:visible;text-overflow:clip}
+      :is(#viewSettings,#viewProxy) .upd-pill{max-width:100%;white-space:normal}
+      :is(#viewSettings,#viewProxy) .webapp-facts{gap:6px 12px;margin:0 0 6px}
+      :is(#viewSettings,#viewProxy) .webapp-facts dd{min-width:0;font-size:12px;line-height:1.5}
+      :is(#viewSettings,#viewProxy) .webapp-facts .fact-secondary{font-size:11px}
+      :is(#viewSettings,#viewProxy) .webapp-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:auto;padding-top:4px}
+      :is(#viewSettings,#viewProxy) .surface-grid .webapp-actions .btn{min-height:44px}
+      :is(#viewSettings,#viewProxy) .btn{min-width:44px;min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+      :is(#viewSettings,#viewProxy) .card-head .btn{padding:4px 6px}
+      :is(#viewSettings,#viewProxy) .webapp-actions .btn{width:100%;padding:8px 6px}
       #updProxyCard .proxy-main,#updProxyHelp .upd-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
       #updProxyCard .proxy-host{grid-column:1/-1;grid-row:1}
       #updProxyCard .upd-field input,#updProxyCard .upd-field select{min-height:44px}
@@ -775,12 +832,7 @@
       .view.active{display:block}
       #viewWebapp.active{display:flex}
       .webapp-placeholder img{width:72px;height:72px;border-radius:16px}
-      .svcs{grid-template-columns:1fr}
       .surface-grid{grid-template-columns:1fr}
-      #cardSys{order:2}
-      #cardGw{order:0}
-      #cardWebapp{order:1}
-      #cardActions{order:3}
       .btns{flex-direction:row;flex-wrap:wrap;width:auto;gap:8px}
       .btn{width:auto;min-width:0}
       .svcs .svc-detail{flex-wrap:wrap}
@@ -843,6 +895,7 @@
     #backupResultCard[data-tone="bad"] #backupStageFill{background:var(--red)}
     #backupResultCard[data-tone="warn"] #backupState{color:var(--orange)}
     #backupResultCard[data-tone="ok"] #backupState{color:var(--green)}
+    #backupResult[data-tone="ok"]{color:var(--green)}
     .backup-split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:10px;align-items:start;margin-bottom:10px}
     .backup-split>.card{margin-bottom:0}
     #viewBackup details>summary{padding:10px 4px;font-size:13px;font-weight:500;color:var(--text2);cursor:pointer;overflow-wrap:anywhere}
@@ -1025,9 +1078,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span class="nav-label">模型</span>
       </button>
-      <button class="nav-item" data-view="channels" onclick="switchView('channels')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/></svg>
-        <span class="nav-label">通讯</span>
+      <button class="nav-item" data-view="proxy" onclick="switchView('proxy')" aria-label="加速（代理设置与 GitHub 加速）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
+        <span class="nav-label">加速</span>
       </button>
       <button class="nav-item" data-view="settings" onclick="switchView('settings')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
@@ -1052,9 +1105,8 @@
     <div class="view" id="viewOverview">
       <div class="main-inner">
         <div class="card">
-          <div class="card-head">
+          <div class="card-head service-status-head">
             <span class="card-title">服务状态</span>
-            <span class="badge badge-wait" id="badge"><span class="dot"></span><span id="badgeText">检测中</span></span>
           </div>
           <div class="card-body">
             <div class="svcs">
@@ -1097,10 +1149,8 @@
                   <button class="btn" id="btnGatewayToggle" onclick="toggleService('gateway', this)" aria-label="Gateway 状态未知" disabled>Gateway</button>
                   <button class="btn" id="btnRestart" onclick="act('/api/restart','正在重启 Gateway', this)" aria-label="重启 Gateway" title="重启 Gateway（状态未知）" disabled>Gateway</button>
                   <button class="btn" id="btnWebappToggle" onclick="toggleService('webapp', this)" aria-label="WebApp 状态未知" disabled>WebApp</button>
-                  <button class="btn" id="btnDashboardToggle" onclick="toggleDashboard(this)" aria-label="Dashboard 状态未知" disabled>Dashboard</button>
                 </div>
                 <div class="service-error" id="serviceControlError" role="alert"></div>
-                <div class="service-error" id="dashboardControlError" role="alert"></div>
               </div>
               <div class="svc off" id="cardWebapp">
                 <div class="svc-top">
@@ -1203,12 +1253,12 @@
         referrerpolicy="same-origin"></iframe>
     </div>
 
-    <!-- ═══ 设置视图：WebApp / Dashboard / 代理设置 ═══ -->
+    <!-- ═══ 设置视图：WebApp / 外部访问 / 通讯平台 ═══ -->
     <div class="view" id="viewSettings">
       <div class="main-inner">
         <div class="surface-grid">
         <div class="card" id="webappCard">
-          <div class="card-head">
+          <div class="card-head compact-card-head">
             <span class="card-title">WebApp</span>
           </div>
           <div class="card-body">
@@ -1226,32 +1276,15 @@
             </div>
           </div>
         </div>
-        <div class="card" id="dashboardCard" aria-busy="false">
-          <div class="card-head">
-            <span class="card-title">Dashboard</span>
-          </div>
-          <div class="card-body">
-            <div class="service-error" id="dashboardStatusError" role="alert"></div>
-            <dl class="webapp-facts" aria-live="polite">
-              <div><dt>服务状态</dt><dd id="dashboardService">检测中</dd><dd class="fact-secondary"><span>页面文件：</span><span id="dashboardAssets">检测中</span></dd></div>
-              <div><dt>内部端口</dt><dd id="dashboardPort">--</dd></div>
-              <div><dt>Dashboard 版本</dt><dd id="dashboardSettingsVersion">--</dd></div>
-            </dl>
-            <div class="webapp-actions">
-              <a class="btn btn-webapp" id="dashboardOpen" href="open/dashboard" target="_blank" rel="noopener noreferrer" data-surface="dashboard" aria-disabled="true" tabindex="-1">打开 Dashboard</a>
-              <button class="btn" id="dashboardStop" onclick="toggleDashboard(this)" aria-label="Dashboard 状态未知" disabled>状态未知</button>
-            </div>
-          </div>
-        </div>
         </div>
         <div class="external-access-section" id="webappExternalCard">
           <div class="card">
-            <div class="card-head">
+            <div class="card-head compact-card-head">
               <span class="card-title">外部访问</span>
               <span class="upd-pill" id="webappExternalState" role="status">状态未读取</span>
             </div>
             <div class="card-body">
-              <div class="external-control-row">
+              <div class="external-layout" id="webappExternalLayout">
                 <div class="external-switch">
                   <label class="toggle-switch">
                     <input type="checkbox" id="webappExternalEnabled" onchange="editWebappExternal()" disabled>
@@ -1261,15 +1294,21 @@
                   <label for="webappExternalEnabled">允许其他设备访问 WebApp / 远程网关</label>
                 </div>
                 <button class="btn" id="webappExternalSave" type="button" onclick="saveWebappExternal()" disabled>保存</button>
-              </div>
-              <fieldset class="upd-fieldset" id="webappExternalFields" disabled aria-label="外部访问">
-                <div class="upd-grid" id="webappExternalAccount" hidden>
+                <fieldset class="upd-fieldset" id="webappExternalFields" disabled aria-label="外部访问账号" hidden>
                   <label class="upd-field">登录用户名<input id="webappExternalUsername" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如 admin" oninput="editWebappExternal()"></label>
-                  <label class="upd-field">登录密码<input id="webappExternalPassword" type="password" maxlength="256" autocomplete="new-password" placeholder="至少 8 位" oninput="editWebappExternal()"></label>
-                  <label class="upd-field upd-wide">开放范围<select id="webappExternalHost" onchange="editWebappExternal()"><option value="0.0.0.0">所有网卡</option></select></label>
+                  <div class="upd-field"><label for="webappExternalPassword">登录密码</label>
+                    <input id="webappExternalPassword" type="password" maxlength="256" autocomplete="new-password" spellcheck="false" placeholder="至少 8 位" aria-describedby="webappExternalPasswordNote" oninput="editWebappExternal()" disabled>
+                  </div>
+                </fieldset>
+                <div class="external-password-actions" id="webappExternalPasswordActions" hidden>
+                  <button class="btn" id="webappExternalPasswordGenerate" type="button" onclick="generateWebappExternalPassword()" disabled>生成强密码</button>
+                  <button class="btn" id="webappExternalPasswordReveal" type="button" onclick="toggleWebappExternalPassword()" aria-controls="webappExternalPassword" aria-pressed="false" aria-label="显示新密码" disabled>显示</button>
+                  <button class="btn" id="webappExternalPasswordCopy" type="button" onclick="copyWebappExternalPassword()" aria-live="polite" disabled>复制</button>
                 </div>
-                <div class="upd-note" id="webappExternalWebappNote" hidden><span id="webappExternalWebappWho">局域网内的设备</span>可访问 WebApp：<code id="webappExternalWebappUrl"></code>，用以上账号登录。</div>
-              </fieldset>
+              </div>
+              <div class="upd-note" id="webappExternalPasswordNote" hidden>留空保留原密码，新密码请妥善保存。保存后，运行中的网关会重启生效；未运行则下次启动生效。</div>
+              <label class="upd-field" id="webappExternalHostField" hidden>开放范围<select id="webappExternalHost" onchange="editWebappExternal()" disabled><option value="0.0.0.0">所有网卡</option></select></label>
+              <div class="upd-note" id="webappExternalWebappNote" hidden><span id="webappExternalWebappWho">局域网内的设备</span>可访问 WebApp：<code id="webappExternalWebappUrl"></code>，用以上账号登录。</div>
               <details id="webappExternalEntry" hidden>
                 <summary>WebApp / 远程网关地址</summary>
                 <div class="upd-grid">
@@ -1279,14 +1318,40 @@
               </details>
               <div class="upd-note" id="webappExternalNote"></div>
               <div class="upd-note" id="webappExternalPortNote" hidden>仅开放端口，不含反向代理和 HTTPS。若 fnOS 防火墙已开启，需放行 <code id="webappExternalPortWebapp"></code>。</div>
-              <div class="upd-note" id="webappExternalOffNote" hidden>关闭后仅本机可访问，其他设备连不上。保存时网关会重启一次。</div>
+              <div class="upd-note" id="webappExternalOffNote" hidden>关闭后仅本机可访问。保存后，运行中的网关会重启生效；未运行则下次启动生效。</div>
               <div id="webappExternalResult" role="status" aria-live="polite"></div>
               <div id="webappExternalFeedback" role="status" aria-live="polite"></div>
             </div>
           </div>
         </div>
+        <div class="card" id="channelCard">
+          <div class="card-head compact-card-head">
+            <span class="card-title">通讯平台</span>
+          </div>
+          <p class="channel-summary">配置后可在对应平台收发消息</p>
+          <!-- 需手动重启网关的持久提示条（在 channelList 外，channelsRender 重绘不会抹掉） -->
+          <div class="ch-restart-notice" id="chRestartNotice" style="display:none"></div>
+          <div id="channelNotice" style="margin:0 16px"></div>
+          <div class="card-body" id="channelList">
+            <div style="color:var(--text3);text-align:center;padding:40px 20px;font-size:13px">加载中…</div>
+          </div>
+        </div>
+      </div>
+      <!-- 频道配置弹窗 -->
+      <div id="channelModal" style="display:none;position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.45);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);align-items:center;justify-content:center;padding:20px">
+        <div style="background:var(--bg2);border-radius:var(--radius);width:100%;max-width:440px;max-height:85vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.18)">
+          <div class="ch-modal-head" id="chModalTitle">配置</div>
+          <div style="padding:16px 20px" id="chModalBody"></div>
+          <div class="ch-modal-foot" id="chModalFoot"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ 加速视图：代理设置 / GitHub 加速 ═══ -->
+    <div class="view" id="viewProxy">
+      <div class="main-inner">
         <div class="card" id="updProxyCard">
-          <div class="card-head">
+          <div class="card-head compact-card-head">
             <span class="card-title">代理设置</span>
             <span class="upd-pill" id="updProxyState" role="status">状态未读取</span>
           </div>
@@ -1294,7 +1359,7 @@
             <fieldset class="upd-fieldset" id="updProxyFields" disabled aria-label="代理设置">
               <div class="upd-grid proxy-main">
                 <label class="upd-field">协议<select id="updProxyProtocol" title="无协议地址使用此选项"><option value="auto">自动识别</option><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks5">SOCKS5</option><option value="socks5h">SOCKS5h</option></select></label>
-                <label class="upd-field proxy-host">主机<input id="updProxyHost" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="host / IP" title="可粘贴完整代理地址；127.0.0.1 指 NAS。完整地址优先；IPv6 端口用 [::1]:1080。SOCKS5h 由代理解析域名。" aria-describedby="updProxyAddressNote"></label>
+                <label class="upd-field proxy-host">主机<input id="updProxyHost" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="主机名或 IP 地址" title="可粘贴完整代理地址；127.0.0.1 指 NAS。完整地址优先；IPv6 端口用 [::1]:1080。SOCKS5h 由代理解析域名。" aria-describedby="updProxyAddressNote"></label>
                 <label class="upd-field">端口<input id="updProxyPort" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="7890" title="完整地址中的端口优先"></label>
               </div>
               <details id="updProxyHelp">
@@ -1302,16 +1367,16 @@
                 <div class="upd-grid">
                   <label class="upd-field">用户名<input id="updProxyUsername" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可选"></label>
                   <div class="upd-field"><label for="updProxyPassword">密码</label><div class="upd-password"><input id="updProxyPassword" type="password" maxlength="255" autocomplete="new-password" placeholder="留空保留" aria-describedby="updProxyPasswordNote"><button class="btn btn-sm" id="updProxyClear" type="button" onclick="clearUpdateProxyPassword()">清空密码</button></div></div>
-                  <label class="upd-field upd-wide">NO_PROXY<input id="updProxyNoProxy" type="text" maxlength="4096" autocomplete="off" spellcheck="false" value="localhost,127.0.0.1,::1" placeholder="直连主机，逗号分隔" title="仅列出的主机直连，不设国内域名规则"></label>
+                  <label class="upd-field upd-wide">直连地址（NO_PROXY）<input id="updProxyNoProxy" type="text" maxlength="4096" autocomplete="off" spellcheck="false" value="localhost,127.0.0.1,::1" placeholder="直连主机，逗号分隔" title="NO_PROXY：仅列出的主机直连，不设国内域名规则"></label>
                 </div>
                 <div id="updProxyPasswordNote" hidden>留空保留；清空需保存。</div>
                 <p id="updProxyAddressNote" hidden>完整地址优先；IPv6 端口用 [::1]:1080。SOCKS5h 由代理解析域名。</p>
                 <details id="updProxyTests">
                   <summary title="使用已保存代理，无需启用；不使用 NO_PROXY、不跟随重定向">高级自定义测试</summary>
                   <div class="proxy-test-group">
-                    <label class="upd-field">测试 URL<input id="updProxyUrl" type="url" autocomplete="off" spellcheck="false" value="https://nodejs.org/dist/index.json"></label>
+                    <label class="upd-field">测试地址<input id="updProxyUrl" type="url" autocomplete="off" spellcheck="false" value="https://nodejs.org/dist/index.json"></label>
                     <button class="btn" id="updProxyTest" type="button" onclick="testUpdateProxy()" title="测试已保存代理，无需启用" disabled>测试</button>
-                    <label class="upd-check" title="上限 8 MiB / 15 秒，仅代表当前资源"><input id="updProxyDownload" type="checkbox">下载测速</label>
+                    <label class="upd-check" title="上限 8 MB / 15 秒，仅代表当前资源"><input id="updProxyDownload" type="checkbox">下载测速</label>
                   </div>
                 </details>
               </details>
@@ -1331,20 +1396,55 @@
             <div id="updProxyResult" role="status" aria-live="polite"></div>
           </div>
         </div>
+        <div class="card" id="updGithubCard" aria-busy="false">
+          <div class="card-head compact-card-head">
+            <span class="card-title">GitHub 加速</span>
+            <span class="upd-pill" id="updGithubState" role="status">状态未读取</span>
+          </div>
+          <div class="card-body">
+            <fieldset class="upd-fieldset" id="updGithubFields" disabled aria-label="GitHub 加速">
+              <div class="upd-field"><label for="updGithubUrl">加速地址</label><div class="upd-password" id="updGithubCombo"><input id="updGithubUrl" type="url" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="updGithubHistory" maxlength="2048" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://githubproxy.cc/" aria-describedby="updGithubNote"><button class="btn btn-sm" id="updGithubClear" type="button" onclick="clearGithubAccelerator()" aria-label="清空加速地址" title="仅清空输入，不改变当前生效设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button><button class="btn btn-sm" id="updGithubChoose" type="button" onclick="toggleGithubHistory()" aria-label="选择已保存的加速地址" aria-expanded="false" aria-controls="updGithubHistory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></button><div id="updGithubHistory" role="listbox" aria-label="已保存的加速地址" hidden></div></div></div>
+            </fieldset>
+            <div class="upd-note" id="updGithubNote" aria-live="polite">加快安装和更新时的 GitHub 下载，可与代理一起用。</div>
+            <div class="upd-actions">
+              <button class="btn" id="updGithubSave" type="button" onclick="saveGithubAccelerator()" aria-describedby="updGithubLock" disabled>停用加速</button>
+              <button class="btn" id="updGithubTest" type="button" onclick="testGithubAccelerator()" aria-describedby="updGithubLock" disabled>测试地址</button>
+              <button class="btn" id="updGithubRefresh" type="button" onclick="refreshGithubAccelerator()">刷新状态</button>
+            </div>
+            <div class="upd-note" id="updGithubLock" role="status">正在读取设置…</div>
+            <div class="proxy-diagnosis" id="updGithubDiagnosis" role="status" aria-live="polite" aria-describedby="updGithubMeasurementNote" hidden>
+              <div class="proxy-point"><strong>文件下载</strong><span id="updGithubDownloadState">未测试</span><span id="updGithubDownloadDetail"></span></div>
+              <div class="proxy-point"><strong>分段请求</strong><span id="updGithubRangeState">未测试</span><span id="updGithubRangeDetail"></span></div>
+              <div class="proxy-point"><strong>Git 连接</strong><span id="updGithubGitState">未测试</span><span id="updGithubGitDetail"></span></div>
+            </div>
+            <div class="upd-note" id="updGithubMeasurementNote" role="status"></div>
+            <details id="updGithubTestDetails" hidden><summary>测试详情</summary><div class="upd-note" id="updGithubTestDetailText"></div></details>
+            <div id="updGithubResult" role="status" aria-live="polite"></div>
+            <details id="updGithubHelp"><summary>使用说明</summary><div id="updGithubAddressNote">
+              <p class="upd-note">填写可信的 HTTPS 加速地址，不带账号、密码或 ?、#、= 等参数。</p>
+              <p class="upd-note">填写地址后点击“保存并启用”；清空后点击“停用加速”。</p>
+              <p class="upd-note">可从列表选择保存过的地址。× 从历史删除此地址并清空输入，不改变当前生效设置；地址不在历史中时仅清空输入。</p>
+              <p class="upd-note">测试不保存设置，也不会重启对话服务。</p>
+              <p class="upd-note">仅加速安装和更新所用的 GitHub 公开资源，其他下载地址不变，已有文件校验不变。</p>
+            </div></details>
+          </div>
+        </div>
       </div>
     </div>
 
     <!-- ═══ 模型视图 ═══ -->
     <div class="view" id="viewModels">
       <div class="main-inner">
-        <div class="card">
-          <div class="card-head model-toolbar">
+        <div class="card" id="modelCard">
+          <div class="card-head compact-card-head">
             <span class="card-title">模型服务</span>
-            <button class="btn" id="modelReload" onclick="settingsReload()">重新读取配置</button>
-            <button class="btn" onclick="settingsAddLocalModel()">添加本地模型</button>
-            <button class="btn btn-go" onclick="settingsAddProvider()">添加模型服务</button>
           </div>
           <div class="model-summary">
+            <div class="model-toolbar">
+              <button class="btn" id="modelReload" onclick="settingsReload()">重新读取配置</button>
+              <button class="btn" onclick="settingsAddLocalModel()">添加本地模型</button>
+              <button class="btn btn-go" onclick="settingsAddProvider()">添加模型服务</button>
+            </div>
             <p>直接读取 Hermes 当前配置。远程列表仅在点击测试时获取。</p>
             <p id="modelFallbackSummary">回退配置读取中</p>
             <div id="modelPageNotice" role="status" aria-live="polite"></div>
@@ -1442,6 +1542,7 @@
             <div id="kernelKind" style="margin-top:12px;font-size:13px;color:var(--text2)" role="status">内核状态读取中…</div>
             <div class="upd-note" id="initializeKernelHint" hidden>仅自主更新需要；保留用户数据，构建期间短暂停用服务</div>
             <div class="upd-note" id="updateKernelTarget"></div>
+            <p class="upd-note">更新 Hermes 前，请先在备份页面完成一次当前资料与内核版本的备份；没有可核验备份时，后端会拒绝更新。</p>
             <div class="upd-actions kernel-actions">
               <button class="btn" id="checkUpdateBtn" type="button" onclick="checkHermesUpdate()">检查更新</button>
               <button class="btn" id="initializeKernelBtn" type="button" onclick="startKernelJob('initialize')" hidden disabled>构建更新环境</button>
@@ -1513,6 +1614,7 @@
           <div class="backup-alerts">
             <p class="upd-note" id="backupRuntimeReason"></p>
             <p class="upd-note" id="backupGate" role="status"></p>
+            <p class="upd-note" id="backupVerifiedRequirement" role="status">重建运行环境和更新 Hermes 前，请先完成一次备份。</p>
             <div class="service-error" id="backupRequestError" role="alert"></div>
             <div class="service-error" id="backupListError" role="alert"></div>
             <p class="upd-note" id="backupDeleteResult" role="status" aria-live="polite"></p>
@@ -1532,12 +1634,12 @@
           </details>
         </section>
         <section class="card" id="backupResultCard" aria-labelledby="backupTaskTitle">
-          <div class="card-head"><span class="card-title" id="backupTaskTitle"><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconTask"/></svg>任务进度</span><span class="upd-pill" id="backupState" role="status">待检测</span></div>
+          <div class="card-head"><span class="card-title" id="backupTaskTitle"><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconTask"/></svg>任务进度</span><div style="display:flex;align-items:center;gap:10px"><button class="btn btn-sm btn-clear-log" id="backupClearRecord" type="button" onclick="clearBackupRecord()" title="只清掉这里显示的上次任务记录，不动备份文件和资料" aria-label="清除上次任务记录" hidden>清除</button><span class="upd-pill" id="backupState" role="status">待检测</span></div></div>
           <div class="backup-task">
             <div id="backupProgress" role="status" aria-live="polite">尚未读取任务状态</div>
             <div id="backupStagePanel" hidden>
               <div class="backup-step-scroll" tabindex="0" role="region" aria-label="任务阶段，可横向滚动"><ol class="backup-steps" id="backupSteps" aria-label="任务阶段顺序"></ol></div>
-              <div class="backup-stage-track" id="backupStageTrack" role="progressbar" aria-label="阶段进度" aria-describedby="backupStageNote"><span id="backupStageFill"></span></div>
+              <div class="backup-stage-track" id="backupStageTrack" role="progressbar" aria-label="任务进度" aria-describedby="backupStageNote"><span id="backupStageFill"></span></div>
               <p class="upd-note" id="backupStageNote"></p>
             </div>
             <details id="backupLastTask" hidden>
@@ -1551,7 +1653,7 @@
             </details>
             <div class="service-error" id="backupResultError" role="alert"></div>
             <div id="backupRecovery" hidden>
-              <p>操作中断或失败后，服务可能仍处于暂停状态。请先检查任务输出和数据；解除暂停不会修复或恢复数据，仍需核查服务状态。</p>
+              <p id="backupRecoveryNote">操作中断或失败后，服务可能仍处于暂停状态。请先检查任务输出和数据；解除暂停不会修复或恢复数据，仍需核查服务状态。</p>
               <div class="backup-actions"><button class="btn btn-warn" id="backupAcknowledge" type="button" onclick="askAcknowledgeBackup()" disabled><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconShield"/></svg><span class="backup-button-label">确认后解除暂停</span></button></div>
             </div>
           </div>
@@ -1615,32 +1717,6 @@
               </div>
             </div>
           </section>
-        </div>
-      </div>
-    </div>
-
-    <!-- ═══ 通讯视图（频道 bot 配置）═══ -->
-    <div class="view" id="viewChannels">
-      <div class="main-inner">
-        <div class="card">
-          <div class="card-head">
-            <span class="card-title">通讯平台</span>
-            <span style="font-size:12px;color:var(--text3)">配置后可在对应平台收发消息</span>
-          </div>
-          <!-- 需手动重启网关的持久提示条（在 channelList 外，channelsRender 重绘不会抹掉） -->
-          <div class="ch-restart-notice" id="chRestartNotice" style="display:none"></div>
-          <div id="channelNotice" style="margin:0 16px"></div>
-          <div class="card-body" id="channelList">
-            <div style="color:var(--text3);text-align:center;padding:40px 20px;font-size:13px">加载中…</div>
-          </div>
-        </div>
-      </div>
-      <!-- 频道配置弹窗 -->
-      <div id="channelModal" style="display:none;position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.45);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);align-items:center;justify-content:center;padding:20px">
-        <div style="background:var(--bg2);border-radius:var(--radius);width:100%;max-width:440px;max-height:85vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.18)">
-          <div class="ch-modal-head" id="chModalTitle">配置</div>
-          <div style="padding:16px 20px" id="chModalBody"></div>
-          <div class="ch-modal-foot" id="chModalFoot"></div>
         </div>
       </div>
     </div>
@@ -1847,8 +1923,6 @@
 
   // ─── DOM 引用 ───
   var loading  = document.getElementById('loading');
-  var badge    = document.getElementById('badge');
-  var badgeTxt = document.getElementById('badgeText');
   var cardGw   = document.getElementById('cardGw');
   var cardWebapp   = document.getElementById('cardWebapp');
   var pidGw    = document.getElementById('pidGw');
@@ -1905,10 +1979,10 @@
   }
 
   window.openProxySettings = function(){
-    window.switchView('settings');
+    window.switchView('proxy');
     Promise.resolve(updateProxy.request).then(function(){
       requestAnimationFrame(function(){
-        if(!document.getElementById('viewSettings').classList.contains('active')) return;
+        if(!document.getElementById('viewProxy').classList.contains('active')) return;
         document.getElementById('updProxyCard').scrollIntoView({block:'start'});
         var target = document.getElementById('updProxyRefresh');
         if(target.disabled){ target = document.getElementById('updProxyCard'); target.setAttribute('tabindex', '-1'); }
@@ -1943,18 +2017,18 @@
     if(view === 'webapp') embedPrewarmEnd();
     if(view === 'webapp' && webappInitialized) embedWebApp(false);
     if(view === 'settings' && webappInitialized && !serviceBusy) refreshWebApp();
-    if(view === 'settings' && webappInitialized) {
-      refreshDashboard();
-      refreshWebappExternal();
+    if(view === 'settings' && webappInitialized) refreshWebappExternal();
+    if(view === 'proxy' && webappInitialized) {
       refreshUpdateProxy();
+      refreshGithubAccelerator();
     }
+    if(view === 'settings') channelsLoad();
     if(view === 'models') settingsLoad();
-    if(view === 'channels') channelsLoad();
     if(typeof backupView !== 'undefined' && backupView){
       if(view === 'backup' && webappInitialized) backupEnter(); else backupLeave();
     }
-    // 首屏停在设置页时不查应用包版本，离开设置页后补读一次（有新 FPK 时点亮导航红点）。
-    if(view !== 'settings' && webappInitialized && !appVersionRequest) initVersionChip();
+    // 首屏停在加速页时不查应用包版本，离开加速页后补读一次（有新 FPK 时点亮导航红点）。
+    if(view !== 'proxy' && webappInitialized && !appVersionRequest) initVersionChip();
     if(view === 'update') {
       // 更新页由隐藏转为可见后按钮才有尺寸，待本帧布局完成再校准主题滑块
       requestAnimationFrame(applyThemeMode);
@@ -1986,11 +2060,6 @@
   // 概览视图
   // ═══════════════════════════════════════════════
 
-  function setStatus(cls, txt){
-    var name = 'badge badge-' + cls;
-    if(badge.className !== name) badge.className = name;
-    if(badgeTxt.textContent !== txt) badgeTxt.textContent = txt;
-  }
   function setSvc(card, pidEl, on, pid){
     var cls = 'svc ' + (on ? 'on' : 'off');
     if(card.className !== cls) card.className = cls;
@@ -2092,7 +2161,7 @@
   function serviceFault(error, kind, reading){
     var text = String(error && error.message || error || ''), status = error && error.status;
     var code = 'service', scope = kind, level = 'error';
-    var label = { gateway: 'Gateway', webapp: 'WebApp', dashboard: 'Dashboard' }[kind] || '服务';
+    var label = { gateway: 'Gateway', webapp: 'WebApp' }[kind] || '服务';
     var message = reading ? label + ' 状态读取失败，请刷新状态或查看日志。' : label + ' 操作失败，请核实服务状态后再操作。';
     if(status === 401 || status === 403 || /Same-origin management token|fnOS administrator/.test(text)){
       scope = 'connection'; code = 'auth'; message = '管理连接鉴权失败，请刷新页面并确认登录身份。';
@@ -2115,17 +2184,14 @@
     return { scope: scope, code: code, message: message, level: level,
       detail: label + ' · ' + (Number.isInteger(status) && status >= 100 && status <= 599 ? 'HTTP ' + status + ' · ' : '') + code };
   }
-  // 状态读取的连接故障先保持宽限：期间不弹通知、不写日志，页面保留上次状态并显示“连接中”。
+  // 状态读取的连接故障先保持宽限：期间不弹通知、不写日志，页面保留上次状态。
   var CONNECTION_GRACE_MS = 120000, CONNECTION_STALE_MS = 30000;
-  function connectionPending(){
-    return ['gateway:status', 'webapp:status', 'dashboard:status'].some(function(source){ return uiNotices.pending.has(source); });
-  }
   function connectionOutageShown(){
     return Array.from(uiNotices.sources.values()).some(function(item){ return item.key === 'connection:unavailable'; });
   }
   function connectionNoticeShow(source, pending){
     var fault = pending.fault, seconds = Math.round((Date.now() - pending.since) / 1000);
-    // 同一次断连只写一条日志，三个状态读取同时到期时不重复。
+    // 同一次断连只写一条日志，多个状态读取同时到期时不重复。
     var first = !connectionOutageShown();
     noticeSet(source, fault.scope, fault.code, fault.message, fault.level, 'serviceNotices', fault.detail);
     if(first) logRawError(source, '管理连接已持续 ' + seconds + ' 秒不可用 · ' + pending.raw);
@@ -2176,14 +2242,14 @@
   }
   function benignServiceState(s){
     return !!(s && s.error && (s.state === 'starting' || s.state === 'stopped' || s.enabled === false) &&
-      /^(?:WebApp is disabled|WebApp is not healthy|WebApp is unavailable|Dashboard is starting or unavailable)(?:$|[.: ])/i.test(s.error) &&
+      /^(?:WebApp is disabled|WebApp is not healthy|WebApp is unavailable)(?:$|[.: ])/i.test(s.error) &&
       !/permission|EACCES|EPERM|assets.*missing/i.test(s.error));
   }
   function serviceHealth(kind, s, known){
     var source = kind + ':status';
     // 正常停止/停用与有界启动不是错误。真实文件/权限错误仍优先呈现。
     var benign = benignServiceState(s);
-    if(s && s.assets_ready === false) serviceFailure(source, kind, 'Official ' + (kind === 'webapp' ? 'WebApp' : 'Dashboard') + ' assets are missing', true);
+    if(s && s.assets_ready === false) serviceFailure(source, kind, 'Official WebApp assets are missing', true);
     else if(s && s.error && !benign) serviceFailure(source, kind, s.error, true);
     else if(!known) serviceFailure(source, kind, '状态响应格式不兼容', true);
     else {
@@ -2209,7 +2275,7 @@
       var responseInfo = {};
       var data = await api(path, method, body, controller.signal, preserveAuthOutcome, responseInfo);
       // 管理状态中的 error 是服务健康信息，不是 GET 请求失败。
-      var managementStatus = path === '/api/webapp/status' || path === '/api/dashboard/status';
+      var managementStatus = path === '/api/webapp/status';
       if(!data || typeof data !== 'object' || data.ok === false || (data.error && !managementStatus) ||
           ((method === 'POST' || managementStatus) && data.ok !== true)){
         var error = new Error((data && (data.error || data.message)) || '服务返回失败，请查看日志');
@@ -2246,24 +2312,13 @@
   var webappLoading = false;
   var webappInitialized = false;
   var webappRequest = 0;
-  var dashboardState = null;
-  var dashboardStatusErr = '';
-  var dashboardActionErr = '';
-  var dashboardBusy = false;
-  var dashboardAction = '';
-  var dashboardLoading = false;
-  var dashboardRequest = 0;
 
   // 仅翻译已知错误，未知中文、混合异常与内部堆栈也不直接展示。
   var ZH_MESSAGES = [
     ['Official WebApp assets are missing', 'WebApp 资源异常，请覆盖安装修复'],
-    ['Official Dashboard assets are missing', 'Dashboard 资源异常，请覆盖安装修复'],
     ['Gateway crash loop', 'Gateway 短时间内多次异常退出，稍后会自动重试'],
     ['Monitor is shutting down', '面板正在关闭'],
     ['Gateway did not apply WebApp settings in time', 'Gateway 未在规定时间内就绪，请查看 Gateway 日志'],
-    ['Dashboard is starting or unavailable', 'Dashboard 正在启动或暂不可用，请稍候或查看日志'],
-    ['Dashboard did not become ready in time', 'Dashboard 启动超时，请查看 dashboard.log'],
-    ['Dashboard exited during startup', 'Dashboard 启动过程中退出，请查看 dashboard.log'],
     ['Cannot start the packaged Hermes Python runtime', '无法启动应用内置的 Python 运行时'],
     ['Hermes control timed out', 'Hermes 控制请求超时，请检查服务状态后重试'],
     ['Hermes returned an invalid control response', 'Hermes 返回了无效的控制响应'],
@@ -2292,7 +2347,6 @@
     ['WebApp did not become healthy', 'WebApp 未在规定时间内就绪，请查看 Gateway 日志'],
     ['Gateway is unavailable', 'Gateway 暂不可用，请查看日志'],
     ['A WebApp public URL is configured', 'WebApp 配置了公开地址，会导致二次登录；请重启 Gateway 以重置'],
-    ['A Dashboard public URL is configured', 'Dashboard 配置了公开地址，会导致二次登录；重新启动 Dashboard 将自动重置'],
     ['Browser origin is required', '浏览器未提供来源信息，无法生成打开链接'],
     ['Same-origin management token is required', '页面令牌失效，请刷新页面后重试'],
     ['fnOS administrator access is required', '需要 fnOS 管理员身份'],
@@ -2301,13 +2355,10 @@
     ['Existing config.yaml is unreadable or invalid', '原配置无法读取或格式有误，文件已保留，请查看日志'],
     ['WebApp cannot be served', 'WebApp 无法提供服务'],
     ['WebApp is not healthy', 'WebApp 尚未就绪'],
-    ['Start the official Dashboard', '请先在面板中打开 Dashboard'],
+    ['Gateway identity changed during control query', '查询期间 Gateway 进程发生变化，请重新读取状态；若反复出现，请查看日志'],
+    ['服务状态仍在变化', '网关正在切换状态，请稍后重新读取'],
     ['Gateway PID', 'Gateway 进程身份校验失败，请重启应用'],
     ['Cannot verify', '无法核实进程归属，请重启应用'],
-    ['Dashboard PID identity changed', 'Dashboard 进程身份已变化，请重启应用'],
-    ['Dashboard control is shutting down', 'Dashboard 控制正在关闭'],
-    ['Dashboard process is shutting down', 'Dashboard 进程正在关闭'],
-    ['Dashboard ownership requires Linux', 'Dashboard 仅支持 Linux 环境'],
     ['Gateway ownership requires Linux', 'Gateway 仅支持 Linux 环境'],
     ['HERMES_DASHBOARD_PUBLIC_URL in the environment', '.env 中的 HERMES_DASHBOARD_PUBLIC_URL 会强制二次登录，请删除后重启'],
     ['Invalid WebApp port', 'WebApp 端口无效'],
@@ -2316,9 +2367,34 @@
     ['No verified gateway', 'Gateway 未在运行'],
     ['请求超时', '请求超时，请检查服务状态后重试']
   ];
+  // 归属核对没过时，把服务端给出的具体原因一并显示；认不出的原因原样带出。
+  var OWNERSHIP_REASONS = [
+    [/^\w+ command does not belong/, '检测到一个不是由面板启动的进程'],
+    [/^\w+ (\S+) does not match this instance/, '进程环境里的 $1 与本应用不一致'],
+    [/^Managed cwd does not match/, '进程的工作目录不是当前内核目录'],
+    [/^Managed exe is outside tools/, '进程的解释器不在运行环境目录内'],
+    [/^Managed exe is not the same/, '解释器文件已被替换'],
+    [/^Managed OS identity changed/, '进程的解释器或工作目录在启动后变了'],
+    [/^Managed OS evidence changed/, '核对期间进程状态发生了变化'],
+    [/^Unverifiable \/proc\//, '解释器文件或工作目录已被删除或替换'],
+    [/^Unverifiable proc status UID/, '进程的运行用户不是本应用'],
+    [/^(Incomplete|Empty) |^Duplicate environ|^Invalid (environ|proc)/, '读不到完整的进程启动信息'],
+    [/^Invalid |^Managed UID/, '启动记录无效'],
+    [/^(EACCES|EPERM)/, '没有权限读取进程信息'],
+    [/^ENOENT/, '进程信息或运行环境目录不存在']
+  ];
+  function ownershipReason(reason){
+    for(var i = 0; i < OWNERSHIP_REASONS.length; i++){
+      var hit = OWNERSHIP_REASONS[i][0].exec(reason);
+      if(hit) return OWNERSHIP_REASONS[i][1].replace('$1', hit[1] || '');
+    }
+    return reason;
+  }
   function zh(message){
     if(!message) return '';
     var text = String(message);
+    var ownership = /^Cannot verify \w+ ownership: (.+)$/.exec(text);
+    if(ownership) return '无法核实进程归属：' + ownershipReason(ownership[1]) + '，请重启应用';
     for(var i = 0; i < ZH_MESSAGES.length; i++){
       if(text.indexOf(ZH_MESSAGES[i][0]) === 0) return ZH_MESSAGES[i][1];
     }
@@ -2340,13 +2416,11 @@
     var busy = kernelMaintenance(), title = busy ? maintenanceLabel() + '，完成后可用' : '';
     if(!busy) _maintenanceLogged = false;
     if(!_backupGateSources.size) _backupGateLogged = false;
-    ['models', 'channels'].forEach(function(view){
-      var nav = document.querySelector('.nav-item[data-view="' + view + '"]');
-      setDisabled(nav, busy);
-      if(nav.title !== title) nav.title = title;
-    });
+    var nav = document.querySelector('.nav-item[data-view="models"]');
+    setDisabled(nav, busy);
+    if(nav.title !== title) nav.title = title;
     var shown = document.querySelector('.view.active');
-    if(busy && shown && (shown.id === 'viewModels' || shown.id === 'viewChannels')){
+    if(busy && shown && shown.id === 'viewModels'){
       // 临时转到更新页，不覆盖已记住的页面
       window.__deepLinked = true;
       switchView('update');
@@ -2378,7 +2452,7 @@
       syncMaintenanceNav();
       return;
     }
-    if(_backupGateSources.size && !text && ['gateway:status', 'webapp:status', 'dashboard:status'].includes(label)){
+    if(_backupGateSources.size && !text && ['gateway:status', 'webapp:status'].includes(label)){
       _backupGateSources.clear(); syncMaintenanceNav();
     }
     // 维护闸门对所有接口同时生效：任一来源不再返回维护提示，即说明维护已结束。
@@ -2470,6 +2544,7 @@
       updateServiceControls();
       renderWebappExternal();
       renderUpdateProxy();
+      renderGithubAccelerator();
       renderKernelStart();
       renderBackupHold();
     }
@@ -2483,6 +2558,11 @@
   }
   function gatewayHoldBegin(){
     gatewayHold.requests++;
+    // 作废占用开始前发出的状态读取，迟到的旧响应不能盖住重启后的状态。
+    serviceRevision++;
+    webappRequest++;
+    webappLoading = false;
+    embedCancelPrewarm();
     syncGatewayHold();
   }
   // restarting：服务端只答复“已开始重启”就返回，网关可能过几秒才真正停下，留一段观察时间。
@@ -2639,7 +2719,7 @@
   }
 
   window.refreshWebApp = async function(){
-    if(serviceBusy || webappLoading) return;
+    if(serviceBusy || gatewayHold.requests || webappLoading) return;
     try { await loadWebAppStatus(); }
     catch(e){ /* 已显示在 WebApp 卡片 */ }
   };
@@ -2749,6 +2829,79 @@
       }, 400);
     }, 5000);
   }
+  function webappExternalPasswordEditable(){
+    return !!webappExternal.data && !webappExternal.pending && !webappExternal.readFailed &&
+      !webappExternal.data.env_managed && document.getElementById('webappExternalEnabled').checked;
+  }
+  function renderWebappExternalPassword(){
+    var input = document.getElementById('webappExternalPassword');
+    var editable = webappExternalPasswordEditable();
+    if(!input.value || !editable) input.type = 'password';
+    var visible = input.type === 'text';
+    setDisabled('webappExternalPassword', !editable);
+    setDisabled('webappExternalPasswordGenerate', !editable);
+    setDisabled('webappExternalPasswordReveal', !editable || !input.value);
+    setDisabled('webappExternalPasswordCopy', !editable || !input.value);
+    setText('webappExternalPasswordReveal', visible ? '隐藏' : '显示');
+    setAttr('webappExternalPasswordReveal', 'aria-pressed', String(visible));
+    setAttr('webappExternalPasswordReveal', 'aria-label', visible ? '隐藏新密码' : '显示新密码');
+    if(!editable || !input.value) resetWebappExternalPasswordCopy();
+  }
+  window.generateWebappExternalPassword = function(){
+    if(!webappExternalPasswordEditable()) return;
+    var input = document.getElementById('webappExternalPassword');
+    try {
+      if(!window.crypto || typeof window.crypto.getRandomValues !== 'function') throw new Error('Random source unavailable');
+      var bytes = new Uint8Array(24);
+      window.crypto.getRandomValues(bytes);
+      var alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      var password = Array.from(bytes, function(byte){ return alphabet[byte & 63]; }).join('');
+    } catch(e){
+      webappExternalFeedback('无法获取安全随机数，未修改密码。请手动输入或换用其他浏览器。');
+      renderWebappExternal();
+      return;
+    }
+    input.value = password;
+    input.type = 'password';
+    editWebappExternal();
+    webappExternalFeedback('已生成 24 位强密码。');
+    renderWebappExternal();
+  };
+  window.toggleWebappExternalPassword = function(){
+    var input = document.getElementById('webappExternalPassword');
+    if(!webappExternalPasswordEditable() || !input.value) return;
+    input.type = input.type === 'password' ? 'text' : 'password';
+    renderWebappExternalPassword();
+  };
+  function resetWebappExternalPasswordCopy(){
+    var btn = document.getElementById('webappExternalPasswordCopy');
+    clearTimeout(btn._copyTimer);
+    setText(btn, '复制');
+  }
+  window.copyWebappExternalPassword = async function(){
+    var input = document.getElementById('webappExternalPassword');
+    if(!webappExternalPasswordEditable() || !input.value) return;
+    var text = input.value, copied = false;
+    try {
+      if(navigator.clipboard && typeof navigator.clipboard.writeText === 'function'){
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } else {
+        copied = _copyFallback(text);
+      }
+    } catch(e){ /* 不显示或记录可能包含凭证的剪贴板异常。 */ }
+    if(!webappExternalPasswordEditable() || input.value !== text) return;
+    resetWebappExternalPasswordCopy();
+    if(copied){
+      var btn = document.getElementById('webappExternalPasswordCopy');
+      setText(btn, '已复制');
+      btn._copyTimer = setTimeout(resetWebappExternalPasswordCopy, 1500);
+      webappExternalFeedback('');
+    } else {
+      webappExternalFeedback('复制失败，请点击“显示”后手动复制。');
+    }
+    renderWebappExternal();
+  };
   function renderWebappExternal(){
     var toggle = document.getElementById('webappExternalEnabled');
     if(!toggle) return;
@@ -2756,9 +2909,10 @@
     var on = !!d && toggle.checked;
     var managed = !!d && d.env_managed;
     setDisabled('webappExternalFields', !d || !!pending);
+    setDisabled('webappExternalHost', !on || !!pending);
     setDisabled('webappExternalEnabled', !d || !!pending);
     setDisabled('webappExternalUsername', managed);
-    setDisabled('webappExternalPassword', managed);
+    renderWebappExternalPassword();
     setAttr('webappExternalPassword', 'placeholder', managed ? '由 .env 指定' : d && d.password_set ? '留空保留原密码' : '至少 8 位');
     // 可复制地址只反映已保存的状态。
     var port = d ? d.port : 9120;
@@ -2766,21 +2920,24 @@
     setText('webappExternalWebappWho', specific ? '能连到所选地址的设备' : '局域网内的设备');
     setText('webappExternalWebappUrl', 'http://' + (specific ? host : 'NAS地址') + ':' + port);
     setText('webappExternalPortWebapp', String(port));
-    [['webappExternalAccount', !on], ['webappExternalWebappNote', !on], ['webappExternalEntry', !d || !d.enabled || !on],
+    [['webappExternalFields', !on], ['webappExternalPasswordActions', !on], ['webappExternalPasswordNote', !on],
+      ['webappExternalHostField', !on], ['webappExternalWebappNote', !on], ['webappExternalEntry', !d || !d.enabled || !on],
       ['webappExternalPortNote', !on], ['webappExternalOffNote', !d || on]].forEach(function(pair){
       var el = document.getElementById(pair[0]);
       if(el.hidden !== pair[1]) el.hidden = pair[1];
     });
+    if(on) setAttr('webappExternalLayout', 'data-open', '');
+    else document.getElementById('webappExternalLayout').removeAttribute('data-open');
     renderWebappExternalAddresses(d);
     var pill = document.getElementById('webappExternalState');
     var waiting = d && d.enabled && d.host_available === false;
-    setText(pill, pending === 'save' ? '保存中' : !d ? (pending ? '读取中' : '状态未读取') : waiting ? '等待地址' : d.enabled ? '已开启' : '已关闭');
-    if(d && d.enabled && !waiting && pending !== 'save') setAttr(pill, 'data-tone', 'ok');
+    setText(pill, pending === 'save' ? '保存中' : !d ? (pending ? '读取中' : '状态未读取') : webappExternal.dirty ? '未保存' : waiting ? '等待地址' : d.enabled ? '已开启' : '已关闭');
+    if(d && d.enabled && !waiting && !webappExternal.dirty && pending !== 'save') setAttr(pill, 'data-tone', 'ok');
     else pill.removeAttribute('data-tone');
     var portChange = d && on && d.enabled && d.port_change;
     setText('webappExternalNote', webappExternalNote(d, on, host) + (portChange ? ' 原端口 ' + portChange.from + ' 被占用，已切换到 ' + portChange.to + '，请使用上方新地址。' : ''));
     var feedback = document.getElementById('webappExternalFeedback');
-    setText(feedback, webappExternal.feedback || (on && !d.enabled ? '保存后开放 WebApp，网关会重启一次' : ''));
+    setText(feedback, webappExternal.feedback || (on && !d.enabled ? '保存后，运行中的网关会重启并开放 WebApp；未运行则下次启动生效。' : ''));
     if(webappExternal.feedbackTone) setAttr(feedback, 'data-tone', webappExternal.feedbackTone);
     else feedback.removeAttribute('data-tone');
     setText('webappExternalSave', pending === 'save' ? '保存中…' : !d && !pending ? '重新读取' : '保存');
@@ -2824,6 +2981,7 @@
     webappExternal.dirty = form.enabled !== d.enabled || (form.enabled && (form.host !== d.host ||
       (!d.env_managed && (form.username !== d.username || form.password !== ''))));
     noticeEnd('webappExternalResult');
+    resetWebappExternalPasswordCopy();
     webappExternalFeedback('');
     renderWebappExternal();
   };
@@ -2895,16 +3053,19 @@
       webappExternal.dirty = false;
       logRawError('外部访问', '');
       if(result.changed === false) webappExternalFeedback('设置没有变化');
-      else webappExternalFeedback('✓ ' + (result.restarted ? '已保存，网关已重启，' : '已保存，下次启动网关时生效，') +
-        (result.external ? '外部访问已开启' : '外部访问已关闭'), 'ok');
+      else webappExternalFeedback(result.restarted ? '已保存，网关已重启，' + (result.external ? '外部访问已开启。' : '外部访问已关闭。') :
+        '已保存，下次启动网关时' + (result.external ? '开启' : '关闭') + '外部访问。', 'ok');
       // 登录方式变了，已载入的对话页不再可用，下次进入时重新接入。
       if(result.restarted) embedDiscard();
     } catch(e){
       logRawError('外部访问', e.message);
-      invalid = e.status === 400;
+      invalid = e.auth_saved !== true && e.status === 400;
       uncertain = [400, 409].indexOf(e.status) === -1 && String(e.message).indexOf('内核维护') === -1;
-      inlineNotice('webappExternalResult', (uncertain ? '保存结果未确认：' : '保存未完成：') + webappExternalError(e.message) +
-        (uncertain ? ' 请核对读回的状态后再操作。' : ''), 'error', 'failure');
+      var message = e.auth_saved === true
+        ? '设置已保存，但生效状态未确认：' + webappExternalError(e.message) + ' 请检查网关状态和日志；无需再次修改密码。'
+        : (uncertain ? '保存结果未确认：' : '保存未完成：') + webappExternalError(e.message) +
+          (uncertain ? ' 请核对读回的状态后再操作。' : '');
+      inlineNotice('webappExternalResult', message, 'error', 'failure');
     } finally {
       // 填写有误（400）时留着已填的内容，改完可以直接再保存。
       if(!invalid) document.getElementById('webappExternalPassword').value = '';
@@ -2912,9 +3073,9 @@
     }
     // 其余情况一律以读回的实际状态为准，不保留可能已过期的编辑。
     if(!invalid) webappExternal.dirty = false;
-    gatewayHoldEnd();
+    await gatewayHoldEnd();
     await refreshWebappExternal();
-    refreshWebApp();
+    await refreshWebApp();
   };
 
   // ─── 对话视图：内嵌官方 WebApp ───
@@ -3301,14 +3462,13 @@
   function recoverServiceActionNotice(kind){
     var action = serviceActionFailures.get(kind);
     // 服务仍在忙（busy）时，最后那次确认状态的读取不能盖掉刚刚失败的 POST。只有之后重新读到该服务成功的状态，才结束这次失败提示。
-    if(!action || (kind === 'dashboard' ? dashboardBusy : serviceBusy)) return;
-    var s = kind === 'gateway' ? serviceState && serviceState.gateway : kind === 'webapp' ? webappState : dashboardState;
+    if(!action || serviceBusy) return;
+    var s = kind === 'gateway' ? serviceState && serviceState.gateway : webappState;
     if(!s || s.error || s.assets_ready === false) return;
-    var satisfied = kind === 'dashboard' ? dashboardSatisfied(action.operation === 'stop') : serviceActionSatisfied(action);
-    if(!satisfied) return;
+    if(!serviceActionSatisfied(action)) return;
     actionFailure(kind, action.operation, '');
     logRawError(kind + ':action', '');
-    if(kind === 'dashboard') dashboardActionErr = ''; else serviceError = '';
+    serviceError = '';
   }
   function serviceNotice(message, error){
     serviceError = message || '';
@@ -3323,7 +3483,6 @@
       button._serviceFailure = false;
       // 恢复实时控件状态，不能把失败前的状态或“成功”写回去。
       updateServiceControls();
-      renderDashboardState();
     }, 2000);
   }
   function renderServiceButton(id, name, label, state, action, disabled, busy, tip){
@@ -3337,7 +3496,7 @@
     };
     button.classList.add('service-control');
     button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + paths[action] + '</svg><span></span>';
-    button.lastElementChild.textContent = id === 'webappToggle' || id === 'dashboardStop' ?
+    button.lastElementChild.textContent = id === 'webappToggle' ?
       ({ start: '启动', stop: '停止', restart: '重启', unknown: '状态未知' })[action] :
       name;
     button.dataset.state = state;
@@ -3386,7 +3545,7 @@
     setAttr('webappOpen', 'tabindex', openBlocked ? '-1' : '0');
 
     setAttr('viewSettings', 'aria-busy', String(serviceBusy));
-    setAttr('cardActions', 'aria-busy', String(serviceBusy || dashboardBusy));
+    setAttr('cardActions', 'aria-busy', String(serviceBusy));
   }
 
   function renderServiceState(s){
@@ -3399,20 +3558,12 @@
     setText('gwStatus', text);
     setAttr('gwStatus', 'class', 'svc-status ' + (text === '运行中' ? 'on' : 'off'));
     setText('hermesVersion', datedVersionLabel(parseVersionText(gw && gw.hermes)) || '--');
-    if(!serviceBusy){
-      var webapp = webappState;
-      var ready = known && gw.running && webappKnown(webapp) && !gw.error &&
-        (webapp.enabled === false || (webapp.running && webapp.healthy && !webapp.error));
-      if(connectionPending()) setStatus('wait', '连接中');
-      else setStatus(!known ? 'error' : ready ? 'ok' : gw.running ? 'wait' : 'off',
-        !known ? '状态读取失败' : ready ? (webapp.enabled === false ? 'Gateway 运行中' : '正在运行') : gw.running ? '部分运行' : text);
-    }
     trackGatewayHold(gw);
     updateServiceControls();
   }
 
   function refresh(force){
-    if(serviceBusy && force !== true) return Promise.resolve(null);
+    if((serviceBusy || gatewayHold.requests) && force !== true) return Promise.resolve(null);
     var revision = serviceRevision, request = ++serviceRequest;
     return serviceApi('/api/status').then(function(s){
       if(!gatewayKnown(s.gateway)) throw new Error('Gateway 状态响应格式不兼容');
@@ -3423,7 +3574,6 @@
       recoverServiceActionNotice('gateway');
       renderServiceState(s);
       hideLoading();
-      if(!window._sysInfoInitialized){ window._sysInfoInitialized = true; refreshSysInfoDelayed(); }
       return s;
     }).catch(function(e){
       if(revision !== serviceRevision || request !== serviceRequest) return null;
@@ -3450,7 +3600,6 @@
     serviceError = '';
     actionFailure(action.kind, action.operation, '');
     serviceActionLabel = label;
-    setStatus('wait', label);
     panelLog(label + '…');
     renderServiceState(serviceState);
     renderWebAppState();
@@ -3478,145 +3627,25 @@
   }
 
   function initSurfaceLinks(){
-    document.querySelectorAll('a[data-surface]').forEach(function(a){
-      var kind = a.getAttribute('data-surface');
-      a.href = BASE + '/open/' + kind;
+    document.querySelectorAll('a[data-surface="webapp"]').forEach(function(a){
+      a.href = BASE + '/open/webapp';
       a.addEventListener('click', function(event){
-        if(kind === 'webapp' ? webappOpenBlocked(webappState) : dashboardBusy || !dashboardKnown(dashboardState)){
+        if(webappOpenBlocked(webappState)){
           event.preventDefault();
           return;
         }
-        if(kind === 'webapp' && webappState && (webappState.enabled === false ||
+        if(webappState && (webappState.enabled === false ||
             (webappState.enabled === true && !webappState.running && !webappState.error))){
           event.preventDefault();
           act('/api/webapp/start', webappState.enabled === false ? '正在开启 WebApp' : '正在启动 WebApp');
           return;
         }
-        setTimeout(kind === 'dashboard' ? refreshDashboard : refreshWebApp, 3000);
-        setTimeout(kind === 'dashboard' ? refreshDashboard : refreshWebApp, 12000);
+        setTimeout(refreshWebApp, 3000);
+        setTimeout(refreshWebApp, 12000);
       });
     });
   }
   initSurfaceLinks();
-
-  // Dashboard 独立控制：不从 Gateway/WebApp 状态推导，不参与其启停或轮询锁。
-  function dashboardKnown(s){ return !!s && s.state !== 'unknown' && typeof s.running === 'boolean'; }
-  function renderDashboardState(){
-    var s = dashboardState;
-    var busy = dashboardBusy;
-    var known = dashboardKnown(s);
-    setText('dashboardAssets', !s || typeof s.assets_ready !== 'boolean' ? '状态未知' : (s.assets_ready ? '已就绪' : '需修复'));
-    setText('dashboardService', busy ? (dashboardAction === 'stop' ? '停止中' : '启动中') : !dashboardKnown(s) ? '状态未知' : (s.assets_ready === false || (s.error && !benignServiceState(s)) ? '异常' : (s.running || s.state === 'starting' ? (s.healthy ? '运行中' : '启动中') : '未运行')));
-    setText('dashboardPort', s ? String(s.port) : '--');
-    var version = runtimeVersionText(s && s.assets_ready === true ? s.runtime_version : null);
-    setText('dashboardSettingsVersion', version || '--');
-    setAttr('dashboardSettingsVersion', 'title', version ? 'Dashboard 服务端 Hermes 版本 · upstream ' + s.runtime_version.commit : 'Dashboard 版本未知');
-    var error = dashboardActionErr || dashboardStatusErr || zh(s && s.error) || (!dashboardKnown(s) ? 'Dashboard 状态未知，请刷新状态后重试' : '');
-
-    setText('dashboardOpen', '打开 Dashboard');
-    setAttr('dashboardOpen', 'aria-disabled', String(busy || !known));
-    setAttr('dashboardOpen', 'aria-busy', String(busy));
-    setAttr('dashboardOpen', 'tabindex', busy || !known ? '-1' : '0');
-    renderToggle(['btnDashboardToggle', 'dashboardStop'], 'Dashboard', known ? s.running : null, busy, dashboardAction, s && s.running, s && s.running && !s.healthy);
-    // 卡片已有服务名，可见文案只保留动作，读屏名称沿用完整服务名。
-    var toggle = document.getElementById('dashboardStop');
-    if(toggle && toggle.lastElementChild && !toggle._serviceFailure) toggle.lastElementChild.textContent = busy ?
-      (dashboardAction === 'stop' ? '停止中' : '启动中') : !known ? '状态未知' : s.running ? '停止' : '启动';
-    setAttr('dashboardCard', 'aria-busy', String(busy));
-    setAttr('cardActions', 'aria-busy', String(serviceBusy || busy));
-    renderServiceState(serviceState);
-  }
-
-  async function loadDashboardStatus(){
-    var request = ++dashboardRequest;
-    dashboardLoading = true;
-    try {
-      var s = await serviceApi('/api/dashboard/status');
-      if(['running','healthy'].some(function(k){ return typeof s[k] !== 'boolean'; }) ||
-          !Number.isInteger(s.port) || s.port < 1 || s.port > 65535){
-        throw new Error('Dashboard 状态响应格式不兼容');
-      }
-      if(request === dashboardRequest){
-        dashboardState = s;
-        dashboardStatusErr = '';
-        serviceHealth('dashboard', s, dashboardKnown(s));
-        recoverServiceActionNotice('dashboard');
-        renderDashboardState();
-      }
-      return s;
-    } catch(e){
-      // 读取失败后旧状态不再可信；连接故障在宽限内先保留旧状态。仅最新请求可清空，避免过期响应覆盖新状态。
-      if(request === dashboardRequest){
-        var expire = function(){
-          dashboardState = null;
-          dashboardStatusErr = 'Dashboard 状态读取失败：' + zh(e.message);
-          renderDashboardState();
-        };
-        if(serviceFailure('dashboard:status', 'dashboard', e, true, expire)) renderDashboardState();
-        else expire();
-      }
-      throw e;
-    } finally {
-      if(request === dashboardRequest) dashboardLoading = false;
-    }
-  }
-
-  window.refreshDashboard = async function(){
-    if(dashboardBusy || dashboardLoading) return;
-    try { await loadDashboardStatus(); }
-    catch(e){ /* 已显示在 Dashboard 卡片 */ }
-  };
-
-  function dashboardNotice(message, error){
-    dashboardActionErr = message || '';
-    actionFailure('dashboard', dashboardAction, dashboardActionErr, error);
-  }
-
-  function dashboardSatisfied(stopped){
-    var s = dashboardState;
-    return dashboardKnown(s) && (stopped ? s.running === false : s.running && s.healthy && !s.error);
-  }
-  async function waitForDashboard(stopped){
-    for(var i = 0; i < 15; i++){
-      var s = await loadDashboardStatus();
-      if(!dashboardKnown(s)) throw new Error('Dashboard 状态未知，无法确认操作结果');
-      if(dashboardSatisfied(stopped)) return;
-      if(s.error) throw new Error(s.error);
-      await new Promise(function(resolve){ setTimeout(resolve, 1000); });
-    }
-    throw new Error('Dashboard ' + (stopped ? '停止' : '启动') + '超时，请刷新状态后重试。');
-  }
-
-  window.toggleDashboard = async function(button){
-    button = button || document.getElementById('btnDashboardToggle');
-    if(dashboardBusy || !dashboardKnown(dashboardState) || button && button._serviceFailure) return;
-    var stopped = dashboardState.running;
-    var label = stopped ? '停止 Dashboard' : '启动 Dashboard';
-    dashboardBusy = true;
-    dashboardAction = stopped ? 'stop' : 'start';
-    dashboardRequest++;
-    dashboardLoading = false;
-    dashboardNotice('');
-    panelLog('正在' + label + '…');
-    renderDashboardState();
-    try {
-      await serviceApi('/api/dashboard/' + dashboardAction, 'POST', 60000);
-      await waitForDashboard(stopped);
-    } catch(e){ dashboardNotice(label + ' 失败：' + zh(e.message), e); }
-    finally {
-      try { await loadDashboardStatus(); }
-      catch(e){ if(!dashboardActionErr) dashboardNotice(label + '后状态读取失败：' + zh(e.message), e); }
-      if(!dashboardActionErr && !dashboardSatisfied(stopped)) dashboardNotice(label + '结果未确认，请刷新状态后重试');
-      if(dashboardActionErr){
-        if(dashboardState) dashboardState.state = 'unknown';
-        flashServiceActionFailure(button);
-      }
-      dashboardBusy = false;
-      dashboardAction = '';
-      if(!dashboardActionErr) panelLog('操作完成');
-      renderDashboardState();
-    }
-  };
 
   function serviceActionSatisfied(action){
     var gw = serviceState && serviceState.gateway;
@@ -3811,15 +3840,20 @@
   // 复制当前日志框里展示的内容（取渲染出的 .log-line 行文本），
   // 本页经 fnOS 反代多为 http（非安全上下文），navigator.clipboard 可能不可用，因此保留 execCommand 作为备用方案。
   function _copyFallback(text, done){
+    var ta = document.createElement('textarea'), active = document.activeElement;
     try{
-      var ta = document.createElement('textarea');
       ta.value = text; ta.setAttribute('readonly','');
       ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '0'; ta.style.opacity = '0';
       document.body.appendChild(ta); ta.focus(); ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      done && done();
-    }catch(e){}
+      var copied = document.execCommand('copy') === true;
+      if(copied && done) done();
+      return copied;
+    }catch(e){ return false; }
+    finally{
+      ta.value = '';
+      ta.remove();
+      if(active && active.isConnected) active.focus({ preventScroll: true });
+    }
   }
   window.copyLog = function(btn){
     var text = '';
@@ -3869,32 +3903,43 @@
   // 系统信息
   // ═══════════════════════════════════════════════
 
+  // 应用包版本来自面板自身，Gateway 没启动或在线查询失败时也要显示。
+  function showAppVersion(version){
+    if(typeof version !== 'string' || !version.trim() || version.trim() === 'unknown') return;
+    var label = 'v' + version.trim().replace(/^v/i, '');
+    setText('siAppVer', label);
+    setText('appCurrentVer', label);
+  }
+
   function refreshSysInfo() {
     var body = document.getElementById('sysInfoSvcBody');
     if(!body) return;
     var overview = document.getElementById('viewOverview');
     if(!overview || !overview.classList.contains('active')) return;
-    api('/api/status').then(function(s) {
+    api('/api/system').then(function(s) {
       if(!document.getElementById('viewOverview') || !document.getElementById('viewOverview').classList.contains('active')) return;
       var mem = s.memoryKB ? Math.round(s.memoryKB/1024)+' MB' : '--';
       var up = s.uptime || '--';
 
       if(!window._sysInfoRendered){
         window._sysInfoRendered = true;
+        var kernel = serviceState && serviceState.gateway ? datedVersionLabel(parseVersionText(serviceState.gateway.hermes)) : '';
         var html = '<div class="svc-detail" style="align-items:flex-start;gap:8px;font-size:12px;flex-direction:column">';
         // 第一行：运行时间 + 内存
         html += '<div class="svc-d-item">';
         html += '<span class="svc-d-label">运行</span><span class="svc-d-val" id="siUptime">'+up+'</span>';
         html += '<span class="svc-d-label" style="margin-left:8px">内存</span><span class="svc-d-val" id="siMem">'+mem+'</span>';
         html += '</div>';
-        // 第二行：版本 + CPU（如有）
-        html += '<div class="svc-d-item" style="margin-top:2px">';
-        html += '<span class="svc-d-label">版本</span><span class="svc-d-val" id="hermesVersion">--</span>';
+        // 第二行：应用包版本 + Hermes 内核版本 + CPU（如有）；放不下时才换行
+        html += '<div class="svc-d-item" style="margin-top:2px;flex-wrap:wrap">';
+        html += '<span class="svc-d-label">应用</span><span class="svc-d-val" id="siAppVer">--</span>';
+        html += '<span class="svc-d-label" style="margin-left:8px">内核</span><span class="svc-d-val" id="hermesVersion">'+(kernel || '--')+'</span>';
         if(s.cpuPercent !== undefined) {
           html += '<span class="svc-d-label" style="margin-left:8px">CPU</span><span class="svc-d-val" id="siCpu">'+s.cpuPercent+'%</span>';
         }
         html += '</div>';
         body.innerHTML = html;
+        showAppVersion(s.app_version);
         return;
       }
 
@@ -3902,6 +3947,7 @@
       var memEl = document.getElementById('siMem');
       if(upEl) upEl.textContent = up;
       if(memEl) memEl.textContent = mem;
+      showAppVersion(s.app_version);
       // 新增：动态更新 CPU
       var cpuEl = document.getElementById('siCpu');
       if(cpuEl && s.cpuPercent !== undefined) cpuEl.textContent = s.cpuPercent+'%';
@@ -3934,8 +3980,8 @@
     return !!p && p.source === 'registry' && ['nous','openai-codex','xai-oauth','minimax-oauth'].indexOf(String(p.id).toLowerCase()) !== -1;
   }
   function modelOfficialAuth(p){ return modelDeviceOAuth(p) || !!(p && p.auth_type && p.auth_type !== 'api_key'); }
-  function modelOAuthLink(){
-    return '<a class="btn btn-sm" href="' + escapeHtml(BASE + '/dashboard/env') + '" target="_blank" rel="noopener noreferrer">官方账号登录</a>';
+  function modelOAuthGuide(){
+    return '请在此应用的 Hermes 运行环境中使用官方 CLI（<code>hermes auth</code>），按提示完成对应服务的账号登录，再回到本页重新读取配置。';
   }
   function settingsPageNotice(text, error){
     inlineNotice('modelPageNotice', text, error ? 'error' : 'info');
@@ -4304,7 +4350,7 @@
     if(p && p.source === 'custom_providers') notes.push('此服务名称也是官方路由身份，当前保持只读。');
     if(p && modelStored(p) && !modelCanRemove(p)) notes.push(p.is_current ? '当前主模型不能删除，请先切换到其他服务。' : '服务标识存在冲突，不能通过仅接收标识的删除接口安全删除。');
     modelElement('modelEditHelp').textContent = notes.join(' ');
-    modelElement('modelEditOAuth').innerHTML = modelOfficialAuth(p) ? '需官方登录，本页未核验。' + (modelDeviceOAuth(p) ? modelOAuthLink() : '请使用该服务的外部认证工具。') : '';
+    modelElement('modelEditOAuth').innerHTML = modelOfficialAuth(p) ? '需官方登录，本页未核验。' + (modelDeviceOAuth(p) ? modelOAuthGuide() : '请使用该服务的外部认证工具。') : '';
     settingsResetDeleteConfirm(); settingsFormNotice('', '');
     modelElement('modelTestButton').disabled = false; modelElement('modelTestButton').textContent = '获取模型列表';
     settingsPopulateModelOptions(p, p && settingsState.remote[modelIdentity(p)]);
@@ -4528,7 +4574,7 @@
     cron: ['定时任务', '按时间自动执行的任务'], logs: ['运行记录', '服务运行日志'], profiles: ['多套配置', '你另外创建的 profiles 配置'],
     other: ['其他文件', '归档中的其他可恢复业务文件']
   };
-  var backupKinds = { backup: '备份', restore: '恢复', rebuild: '重建运行环境', acknowledge: '解除暂停', delete: '删除备份' };
+  var backupKinds = { backup: '备份', restore: '恢复', rebuild: '重建运行环境', acknowledge: '解除暂停', delete: '删除备份', clear: '清除记录' };
   var backupStates = { running: '进行中', succeeded: '已完成', failed: '失败', interrupted: '已中断' };
   var backupStages = { queued: '等待执行', preflight: '正在预检归档', preparing: '正在准备', 'backing-up': '正在备份', backup: '正在备份',
     pausing: '正在暂停服务', importing: '正在恢复数据', restoring: '正在恢复数据',
@@ -4541,8 +4587,9 @@
     restore: ['queued', 'preflight', 'pausing', 'database-backup', 'safety-backup', 'importing', 'resuming', 'done'],
     rebuild: ['queued', 'pausing', 'rebuilding', 'resuming', 'done']
   };
-  var backupStageNames = { queued: '待执行', preflight: '归档预检', pausing: '暂停服务', 'database-backup': '数据库副本',
-    'safety-backup': '业务备份', 'backing-up': '写入备份', verifying: '校验备份', retaining: '清理超额备份', importing: '导入与检查', rebuilding: '重建环境', resuming: '恢复服务', done: '完成' };
+  var backupStageNames = { queued: '等待开始', preflight: '归档预检', pausing: '暂停服务', 'database-backup': '数据库副本',
+    'safety-backup': '业务备份', 'backing-up': '写入备份', verifying: '校验备份', retaining: '清理超额备份', importing: '导入与检查', rebuilding: '重建环境',
+    resuming: '恢复服务', done: '完成' };
   function backupEl(id){ return document.getElementById(id); }
   function backupButtonLabel(id, text){ backupEl(id).querySelector('.backup-button-label').textContent = text; }
   function renderBackupStages(job){
@@ -4557,25 +4604,27 @@
       backupEl('backupStageNote').textContent = ''; return;
     }
     var stale = !!(backupView.statusError || backupView.uncertain || backupView.awaiting || backupView.sending);
-    var signature = JSON.stringify([job.id, job.kind, job.stage, !!job.retention, stale]);
-    if(backupView.renderedStages === signature) return;
-    backupView.renderedStages = signature;
     var index = order.indexOf(job.stage);
-    box.replaceChildren();
-    order.forEach(function(stage, i){
-      var item = document.createElement('li'), marker = document.createElement('span'), name = document.createElement('span');
-      var passed = index >= 0 && i < index, current = i === index;
-      var label = passed ? '已通过' : current ? '当前' : index < 0 ? '未确认' : '待执行';
-      item.dataset.stage = stage; item.dataset.state = passed ? 'passed' : current ? 'current' : 'pending';
-      item.setAttribute('aria-label', backupStageNames[stage] + '，' + label + (stale ? '（上次状态）' : ''));
-      if(current) item.setAttribute('aria-current', 'step');
-      marker.className = 'backup-step-marker'; marker.setAttribute('aria-hidden', 'true');
-      name.textContent = backupStageNames[stage]; item.append(marker, name); box.appendChild(item);
-    });
-    var note = '阶段进度' + (stale ? '（上次状态）' : '') + '：' +
-      (index < 0 ? '后端阶段未映射：' + job.stage : (index + 1) + ' / ' + order.length + ' · ' + backupStageNames[order[index]]) +
-      '；非文件或耗时百分比。';
-    backupEl('backupStageNote').textContent = note;
+    var signature = JSON.stringify([job.id, job.kind, job.stage, !!job.retention, stale]);
+    // 步骤列表只在步骤变化时重建，不打断横向滚动。
+    if(backupView.renderedStages !== signature){
+      backupView.renderedStages = signature;
+      box.replaceChildren();
+      order.forEach(function(stage, i){
+        var item = document.createElement('li'), marker = document.createElement('span'), name = document.createElement('span');
+        var passed = index >= 0 && i < index, current = i === index;
+        var label = passed ? '已完成' : current ? '进行中' : index < 0 ? '未确认' : '未开始';
+        item.dataset.stage = stage; item.dataset.state = passed ? 'passed' : current ? 'current' : 'pending';
+        item.setAttribute('aria-label', backupStageNames[stage] + '，' + label + (stale ? '（上次读取到的状态）' : ''));
+        if(current) item.setAttribute('aria-current', 'step');
+        marker.className = 'backup-step-marker'; marker.setAttribute('aria-hidden', 'true');
+        name.textContent = backupStageNames[stage]; item.append(marker, name); box.appendChild(item);
+      });
+    }
+    var note = (index < 0 ? '当前步骤无法识别：' + job.stage + '。' :
+      '第 ' + (index + 1) + ' 步，共 ' + order.length + ' 步：' + backupStageNames[order[index]] + '。') +
+      (stale ? '（这是上次读取到的状态）' : '');
+    if(backupEl('backupStageNote').textContent !== note) backupEl('backupStageNote').textContent = note;
     track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', String(order.length - 1));
     if(index < 0) track.removeAttribute('aria-valuenow'); else track.setAttribute('aria-valuenow', String(index));
     track.setAttribute('aria-valuetext', note);
@@ -4593,6 +4642,7 @@
   // 本页自己的备份、恢复、重建任务在跑；锁借给内核任务时不算。
   function backupOwnRunning(){ return backupRunning() && !backupLentToKernel(); }
   // 普通备份不停服务，不占用网关；恢复、重建和待核查的暂停才占用。
+  function backupKeepsServices(kind){ return kind === 'backup'; }
   function backupHot(){
     var s = backupView.status;
     return !!s && s.hotBackup === true && !backupRecoveryRequired();
@@ -4600,7 +4650,7 @@
   // 备份任务占用网关：只看本页当前读到的状态；离开本页后由其他接口的 503 提示接替。
   function backupHoldsGateway(){
     if(!backupView.active) return false;
-    if(backupView.sending) return backupView.sending !== 'backup';
+    if(backupView.sending) return !backupKeepsServices(backupView.sending) && backupView.sending !== 'clear';
     if(backupView.awaiting) return !backupView.awaitingHot;
     return (backupRunning() || backupRecoveryRequired()) && !backupLentToKernel() && !backupHot();
   }
@@ -4615,15 +4665,17 @@
     return !!read && (read.manual || (!backupLentToKernel() && !backupHot()));
   }
   function renderBackupHold(){ if(backupView.active) renderBackup(); }
+  function backupVerified(status){ return !!(status && status.verifiedBackup && status.verifiedBackup.available === true); }
   function backupCan(kind){
     var s = backupView.status;
     if(!backupView.active || document.hidden || !s || backupView.readRequest || backupView.sending ||
         backupView.statusError || backupView.awaiting || backupView.uncertain || backupRunning()) return false;
     if(backupHeldBy()) return false;
+    if(kind === 'clear') return !!backupView.job && backupView.job.state !== 'running' && !backupRecoveryRequired();
     if(kind === 'acknowledge') return backupRecoveryRequired();
     if(backupRecoveryRequired() || !s.storage.available) return false;
     if(kind === 'delete') return backupView.listed && !backupView.listError;
-    if(kind === 'rebuild') return s.runtime.sourceReady && !backupView.editing;
+    if(kind === 'rebuild') return s.runtime.sourceReady && backupVerified(s) && !backupView.editing;
     if(backupView.editing) return false;
     if(kind === 'backup') return true;
     if(kind === 'restore') return s.runtime.sourceReady && s.runtime.runtimeReady && backupDetailReady() && backupView.detail.complete !== false &&
@@ -4634,8 +4686,8 @@
     if(bytes === null || bytes === undefined || bytes === '') return '大小未知';
     var n = Number(bytes);
     if(!Number.isFinite(n) || n < 0) return '大小未知';
-    if(n < 1024) return n + ' B';
-    if(n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if(n === 0) return '0 KB';
+    if(n < 1048576) return Math.max(0.1, n / 1024).toFixed(1) + ' KB';
     if(n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
     return (n / 1073741824).toFixed(2) + ' GB';
   }
@@ -4990,6 +5042,10 @@
     backupEl('backupTotalSize').textContent = !backupView.listed ? '待检测' : !knownSizes ? '大小未知' :
       backupSize(backupView.files.reduce(function(sum, file){ return sum + Number(file.size); }, 0)) + (backupView.listError ? '（上次列表）' : '');
     var heldBy = backupHeldBy(), byKernel = backupHeldByKernel();
+    backupEl('backupVerifiedRequirement').textContent = !s ? '重建运行环境和更新 Hermes 前，请先完成一次备份。' :
+      (backupView.statusError || backupView.uncertain ? '备份核验状态待确认；上次读取：' : '') +
+      (backupVerified(s) ? '当前资料与内核版本的备份已核验' + (s.verifiedBackup.completedAt ? '（' + backupTime(s.verifiedBackup.completedAt) + '）' : '') + '；重建和更新开始前还会再检查一遍。' :
+        '重建运行环境和更新 Hermes 前，请先完成一次备份。' + (s.verifiedBackup.reason ? ' ' + s.verifiedBackup.reason : ''));
     backupEl('backupGate').textContent = recovery ? '维护暂停：请先检查输出和数据，再确认解除暂停。' :
       byKernel ? maintenanceLabel() + '，完成后可备份、恢复或删除。' :
       backupHot() ? '正在备份，Gateway 和其他服务照常运行；完成前不能再备份、恢复或删除。' :
@@ -5004,6 +5060,8 @@
     ['backupCreate', 'backupRestore', 'backupRebuild', 'backupAcknowledge', 'backupEdit'].forEach(function(id){
       if(backupEl(id).title !== heldTip) backupEl(id).title = heldTip;
     });
+    backupEl('backupRebuild').title = s && !backupVerified(s) ? '请先完成一次备份' : heldTip;
+    backupEl('backupRebuild').setAttribute('aria-describedby', 'backupVerifiedRequirement backupGate');
     var manualRefresh = !!(backupView.readRequest && backupView.readRequest.manual);
     backupEl('backupRefresh').disabled = !!(manualRefresh || backupView.sending);
     backupButtonLabel('backupRefresh', manualRefresh ? '正在刷新…' : '刷新状态与列表');
@@ -5028,13 +5086,17 @@
       byKernel ? '现在没有备份任务在运行。' : '现在没有任务在运行。点上方“立即备份”，或在下方选一份备份恢复。';
     var databaseCopy = job && job.stateDatabaseBackup && job.stateDatabaseBackup.path;
     backupEl('backupLastTask').hidden = !job && !recovery;
+    backupEl('backupClearRecord').hidden = !job || job.state === 'running';
+    backupEl('backupClearRecord').disabled = !backupCan('clear');
     backupEl('backupLastTaskTitle').textContent = (job && job.state === 'running' ? (unconfirmed ? '上次读取的任务' : '当前任务') : '上次任务') +
       (job ? '：' + backupKinds[job.kind] + ' · ' + backupStates[job.state] : ' · 维护暂停');
     var stoppedAt = failed && job.failedStage ? '停止阶段：' + (backupStageNames[job.failedStage] || job.failedStage) : '';
     backupEl('backupResult').textContent = [job && job.message || '', stoppedAt, databaseCopy ? '恢复前数据库副本：' + databaseCopy : ''].filter(Boolean).join('\n');
+    backupEl('backupResult').dataset.tone = job && job.state === 'succeeded' ? 'ok' : '';
     backupEl('backupResultError').textContent = job && job.error || '';
     backupEl('backupTaskTime').textContent = job ? [job.startedAt ? '开始：' + backupTime(job.startedAt) : '', job.finishedAt ? '结束：' + backupTime(job.finishedAt) : ''].filter(Boolean).join('；') : '';
     backupEl('backupRecovery').hidden = !recovery;
+    backupEl('backupRecoveryNote').textContent = '操作中断或失败后，服务可能仍处于暂停状态。请先检查任务输出和数据；解除暂停不会修复或恢复数据，仍需核查服务状态。';
     var output = job && typeof job.output === 'string' ? job.output : '';
     renderBackupLog('backupOutput', output);
     backupEl('backupOutputBox').hidden = !output;
@@ -5048,7 +5110,17 @@
     if(!data || data.ok !== true) throw new Error(data && data.error || '备份接口返回无效数据');
     return data;
   }
+  function backupConfirmSnapshot(status){
+    return JSON.stringify(status && [backupStorageIdentity(status), status.storage.available, status.busy,
+      status.recoveryRequired, status.hotBackup, status.reservation, status.runtime.sourceReady, status.runtime.runtimeReady,
+      status.runtime.sourcePath, status.runtime.version, status.job && [status.job.id, status.job.state, status.job.recoveryRequired],
+      status.verifiedBackup]);
+  }
   function applyBackupStatus(data){
+    var verified = data && data.verifiedBackup;
+    if(!data || !verified || typeof verified.available !== 'boolean' || typeof verified.reason !== 'string' ||
+        (verified.available && (typeof verified.name !== 'string' || !verified.name.trim() ||
+          !['number', 'string'].includes(typeof verified.completedAt) || !backupTime(verified.completedAt)))) throw new Error('备份核验状态响应无效');
     if(!data.storage || !data.runtime || typeof data.storage.available !== 'boolean' ||
         ['sourceReady','runtimeReady'].some(function(key){ return typeof data.runtime[key] !== 'boolean'; }) ||
         typeof data.busy !== 'boolean' || typeof data.recoveryRequired !== 'boolean' ||
@@ -5058,14 +5130,9 @@
     if(backupView.awaiting && (!data.job || data.job.id !== backupView.awaiting)) throw new Error('已受理的任务状态尚未确认，请刷新后核实，不要重复提交');
     if(backupView.job && backupView.job.state === 'running' && !data.job) throw new Error('进行中的任务暂不可见，请刷新后核实');
     var previous = backupView.status;
-    var gateChanged = !previous || backupStorageIdentity(previous) !== backupStorageIdentity(data) ||
-      previous.storage.available !== data.storage.available || previous.busy !== data.busy ||
-      previous.recoveryRequired !== data.recoveryRequired || previous.hotBackup !== data.hotBackup ||
-      previous.runtime.sourceReady !== data.runtime.sourceReady || previous.runtime.runtimeReady !== data.runtime.runtimeReady ||
-      previous.runtime.sourcePath !== data.runtime.sourcePath || previous.runtime.version !== data.runtime.version ||
-      JSON.stringify(previous.job && [previous.job.id, previous.job.state, previous.job.recoveryRequired]) !==
-        JSON.stringify(data.job && [data.job.id, data.job.state, data.job.recoveryRequired]);
+    var gateChanged = !previous || backupConfirmSnapshot(previous) !== backupConfirmSnapshot(data);
     if(gateChanged){
+      if(backupView.choice){ cancelBackupConfirm(); backupView.actionError = '状态或备份核验结果已变化，请核实后重新确认。'; }
       invalidateBackupDeleteConfirm(); clearBackupDetail();
       if(backupStorageIdentity(previous) !== backupStorageIdentity(data) || !data.storage.available || data.busy ||
           data.recoveryRequired || data.job && (data.job.state === 'running' || data.job.recoveryRequired)) clearBackupDeleteSelection();
@@ -5200,7 +5267,7 @@
       var data = await backupApiFetch('/api/backup/' + (kind === 'backup' ? 'create' : kind), 'POST', body, request.controller.signal);
       if(kind !== 'acknowledge'){
         if(typeof data.id !== 'string' || !data.id) throw new Error('任务受理响应无效');
-        backupView.awaiting = data.id; backupView.awaitingHot = kind === 'backup';
+        backupView.awaiting = data.id; backupView.awaitingHot = backupKeepsServices(kind);
       }
       accepted = true;
       // 在后续 GET 确认前，不能使用提交前的空闲快照解锁。
@@ -5214,6 +5281,25 @@
     }
     if(accepted && backupView.active && !document.hidden) await refreshBackup(kind === 'acknowledge');
   }
+  window.clearBackupRecord = async function(){
+    if(!backupCan('clear')) return;
+    clearTimeout(backupView.timer); backupView.timer = null;
+    backupView.sending = 'clear'; backupView.actionError = '';
+    var request = { controller: new AbortController(), timer: null };
+    backupView.postRequest = request;
+    request.timer = setTimeout(function(){ request.controller.abort(); }, 15000);
+    renderBackup();
+    try {
+      if(!monitorToken) await fetchToken(request.controller.signal);
+      await backupApiFetch('/api/backup/clear', 'POST', { confirm: true }, request.controller.signal);
+      backupView.job = null;
+    } catch(error){
+      backupView.actionError = '清除记录没有完成：' + (error.name === 'AbortError' ? '请求超时或连接中断' : error.message);
+    } finally {
+      clearTimeout(request.timer); backupView.postRequest = null; backupView.sending = ''; renderBackup();
+    }
+    if(backupView.active && !document.hidden) await refreshBackup(false);
+  };
   function backupDeleteChoiceValid(choice){
     return backupView.editing && backupCan('delete') && choice.storage === backupStorageIdentity(backupView.status) &&
       choice.status === JSON.stringify(backupView.status) && choice.list === JSON.stringify(backupView.files) &&
@@ -5301,16 +5387,17 @@
   function askBackupConfirm(kind){
     if(kind === 'delete' || !backupCan(kind) || backupEl('backupConfirmDialog').open) return;
     var descriptions = {
-      backup: '将备份当前配置、会话、记忆和技能，保存到共享备份目录的年/月文件夹。不会删除已有备份。确认开始备份？',
+      backup: '将备份当前配置、会话、记忆和技能，保存到共享备份目录的年/月文件夹。普通备份不停止 Gateway，其他服务照常运行；不会删除已有备份。确认开始备份？',
       restore: '这份备份会覆盖现有的同名业务文件，包括会话数据库；备份里没有的文件保持原样。源码和运行环境不会改动。恢复期间服务暂停，会先独立保存当前 state.db，再自动备份现有数据。',
-      rebuild: '将暂停相关服务并重建运行环境，不恢复聊天数据，可能需要联网下载依赖。确认重建？',
+      rebuild: '当前资料与内核版本的备份已核验，提交时后端仍会复核。将暂停相关服务并重建运行环境，不恢复聊天数据，可能需要联网下载依赖。确认重建？',
       acknowledge: '请确认已检查任务输出和数据。此操作仅解除维护暂停，不会修复或恢复数据；解除后仍需核查服务状态。确认解除暂停？'
     };
     var file = backupView.files.find(function(item){ return item.name === backupView.selected; });
     var detail = kind === 'restore' ? backupView.detail : null;
     backupView.choice = { kind: kind, name: backupView.selected, file: JSON.stringify(file), root: backupView.status.storage.root,
-      detail: detail, fingerprint: detail && detail.fingerprint, job: backupView.status.job && backupView.status.job.id };
-    backupEl('backupConfirmTitle').textContent = kind === 'backup' ? '立即备份' : kind === 'restore' ? '恢复所选备份' : kind === 'rebuild' ? '重建运行环境' : '确认后解除暂停';
+      detail: detail, fingerprint: detail && detail.fingerprint, job: backupView.status.job && backupView.status.job.id,
+      status: backupConfirmSnapshot(backupView.status) };
+    backupEl('backupConfirmTitle').textContent = kind === 'backup' ? '立即备份' : kind === 'restore' ? '恢复所选备份' : kind === 'acknowledge' ? '确认后解除暂停' : backupKinds[kind];
     var versionNote = '';
     if(detail){
       var archivedVersion = detail.version, currentVersion = backupView.status.runtime.version;
@@ -5324,7 +5411,8 @@
     var total = detail ? renderBackupContents('backupConfirmContents', detail) : 0;
     backupEl('backupConfirmCount').textContent = !detail ? '' : '以上共 ' + total + ' 个文件会被恢复' +
       (detail.excludedCount ? '，另有 ' + detail.excludedCount + ' 项受保护内容不恢复' : '') + '。';
-    backupEl('backupConfirmSubmit').textContent = kind === 'backup' ? '确认备份' : kind === 'restore' ? '确认恢复' : kind === 'rebuild' ? '确认重建' : '确认解除暂停';
+    backupEl('backupConfirmSubmit').textContent = { backup: '确认备份', restore: '确认恢复', rebuild: '确认重建',
+      acknowledge: '确认解除暂停' }[kind];
     backupEl('backupConfirmDialog').showModal(); backupEl('backupConfirmCancel').focus();
   }
   window.askRestoreBackup = function(){ askBackupConfirm('restore'); };
@@ -5344,7 +5432,7 @@
       submitBackupDeletes(choice); return;
     }
     var file = backupView.files.find(function(item){ return item.name === backupView.selected; });
-    if(!backupCan(choice.kind) || choice.root !== backupView.status.storage.root ||
+    if(!backupCan(choice.kind) || choice.status !== backupConfirmSnapshot(backupView.status) || choice.root !== backupView.status.storage.root ||
         (choice.kind === 'restore' && (choice.name !== backupView.selected || choice.file !== JSON.stringify(file) ||
           choice.detail !== backupView.detail || choice.fingerprint !== backupView.detail.fingerprint)) ||
         (choice.kind === 'acknowledge' && choice.job !== (backupView.status.job && backupView.status.job.id))){
@@ -5420,7 +5508,7 @@
     kernelEl('updProxyToggle').dataset.action = s && s.enabled ? 'stop' : 'start';
     kernelEl('updProxyToggle').setAttribute('aria-label', updateProxy.pending === 'toggle' ? '代理切换中' : s && s.enabled ? '停用代理' : '启用代理');
     kernelEl('updProxyTest').textContent = updateProxy.pending === 'test' ? '测试中…' : '测试';
-    kernelEl('updProxyRefresh').textContent = updateProxy.pending === 'read' ? '读取中…' : updateProxy.pending === 'diagnose' ? '测试中…' : proxyNeedsRead() ? '重读状态' : '连接测试';
+    kernelEl('updProxyRefresh').textContent = updateProxy.pending === 'read' ? '刷新中…' : updateProxy.pending === 'diagnose' ? '测试中…' : proxyNeedsRead() ? '刷新状态' : '连接测试';
     var diagnosis = updateProxy.diagnosis, connect = kernelEl('updProxyRefresh');
     connect.className = 'btn';
     connect.removeAttribute('data-action');
@@ -5591,7 +5679,7 @@
       state.textContent = point ? (point.ok ? '连通' : '未连通') + ' · ' + (ms == null ? '耗时未知' : ms.toFixed(1) + ' ms') + ' · ' + protocol : '未连通';
       state.dataset.tone = point && point.ok ? 'ok' : 'error';
       var speed = point && point.download && point.download.bytesPerSecond;
-      stats.textContent = '采样速度：' + (speed == null ? '未知' : (speed / 1000).toFixed(1) + ' KB/s') + ' · 出口 IP：' + proxyExitIp(point && point.exitIp);
+      stats.textContent = '采样速度：' + (speed == null ? '未知' : (speed / 1024).toFixed(1) + ' KB/s') + ' · 出口 IP：' + proxyExitIp(point && point.exitIp);
       state.title = point && point.error ? proxyErrorReasons[proxySafeCode(point.error.code)] || '测点连接失败' : '';
     });
   }
@@ -5622,7 +5710,7 @@
     if(updateProxy.request) return updateProxy.request;
     if(updateProxy.pending) return Promise.resolve();
     updateProxy.pending = 'read';
-    // 设置页只读核实任务锁与代理配置，不借用更新页的版本检查入口。
+    // 加速页只读核实任务锁与代理配置，不借用更新页的版本检查入口。
     pollKernelTask();
     var responseInfo = {};
     updateProxy.request = updateProxyApi('', 'GET', null, responseInfo).then(acceptUpdateProxy).catch(function(err){
@@ -5744,7 +5832,7 @@
     if(!updateProxy.status || !updateProxy.status.configured || updateProxy.dirty) return;
     var url = kernelEl('updProxyUrl').value.trim(), parsed;
     try { parsed = new URL(url); } catch(e){}
-    if(!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password){ proxyResult('请填写不含认证信息的 HTTP(S) 测试 URL。', true); return; }
+    if(!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password){ proxyResult('请填写不含认证信息的 HTTP(S) 测试地址。', true); return; }
     return mutateUpdateProxy('test', '/test', 'POST', { url: url, download: kernelEl('updProxyDownload').checked });
   };
   window.clearUpdateProxyPassword = function(){
@@ -5771,9 +5859,264 @@
     if(result.download){
       var d = result.download;
       if(!Number.isFinite(d.bytes) || d.bytes < 0 || !Number.isFinite(d.bytesPerSecond) || d.bytesPerSecond < 0 || typeof d.limited !== 'boolean') throw new Error('下载测量无效');
-      rows.push('该资源下载：' + (d.bytes / 1000).toFixed(1) + ' KB · ' + (d.bytesPerSecond / 1000).toFixed(1) + ' KB/s' + (d.limited ? '（已达到下载上限）' : ''));
+      rows.push('该资源下载：' + (d.bytes / 1024).toFixed(1) + ' KB · ' + (d.bytesPerSecond / 1024).toFixed(1) + ' KB/s' + (d.limited ? '（已达到下载上限）' : ''));
     }
     proxyResult(rows.join('\n'), false, true);
+  }
+
+  var githubAccelerator = { status: null, pending: '', request: null, dirty: false, error: '', revision: 0, measurement: null, measuredRevision: -1, historyOpen: false, historyIndex: -1 };
+  function githubHistoryItems(){ return githubAccelerator.status ? githubAccelerator.status.history : []; }
+  function renderGithubHistory(){
+    var state = githubAccelerator, list = kernelEl('updGithubHistory'), items = githubHistoryItems();
+    var open = state.historyOpen && githubAcceleratorCanEdit() && items.length > 0;
+    list.hidden = !open;
+    setAttr('updGithubUrl', 'aria-expanded', String(open));
+    setAttr('updGithubChoose', 'aria-expanded', String(open));
+    kernelEl('updGithubUrl').removeAttribute('aria-activedescendant');
+    list.replaceChildren();
+    if(!open) return;
+    items.forEach(function(url, index){
+      var option = document.createElement('button');
+      option.type = 'button'; option.className = 'github-option'; option.id = 'github-option-' + index;
+      option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(index === state.historyIndex));
+      option.tabIndex = -1; option.textContent = url;
+      option.addEventListener('pointerdown', function(event){ if(event.pointerType === 'mouse') event.preventDefault(); });
+      option.addEventListener('click', function(){ selectGithubHistory(index); });
+      list.appendChild(option);
+      if(index === state.historyIndex) kernelEl('updGithubUrl').setAttribute('aria-activedescendant', option.id);
+    });
+  }
+  function closeGithubHistory(){ githubAccelerator.historyOpen = false; githubAccelerator.historyIndex = -1; renderGithubHistory(); }
+  function selectGithubHistory(index){
+    if(!githubAcceleratorCanEdit()) return;
+    var url = githubHistoryItems()[index];
+    if(!url) return;
+    kernelEl('updGithubUrl').value = url;
+    closeGithubHistory(); editGithubAccelerator();
+  }
+  window.toggleGithubHistory = function(){
+    if(!githubAcceleratorCanEdit()) return;
+    githubAccelerator.historyOpen = !githubAccelerator.historyOpen;
+    githubAccelerator.historyIndex = -1;
+    renderGithubHistory();
+  };
+  function githubAcceleratorUrl(raw){
+    if(typeof raw !== 'string' || raw.length > 2048 || /[\x00-\x20\x7f\\]/.test(raw.trim()) || /[?#=]|%0[ad]/i.test(raw)) return null;
+    if(!raw.trim()) return '';
+    try {
+      var url = new URL(raw.trim());
+      if(url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.search || url.hash) return null;
+      return url.href.replace(/\/+$/, '') + '/';
+    } catch(e){ return null; }
+  }
+  function githubAcceleratorLocked(){
+    return kernelLocked() || !!kernelTask.statusRequest || !!kernelTask.checking || gatewayHeld();
+  }
+  function githubAcceleratorCanEdit(){
+    return !!githubAccelerator.status && !githubAccelerator.error && !githubAcceleratorLocked() &&
+      (!githubAccelerator.pending || githubAccelerator.pending === 'read');
+  }
+  function githubAcceleratorDirty(){
+    var saved = githubAccelerator.status;
+    githubAccelerator.dirty = !saved || githubAcceleratorUrl(kernelEl('updGithubUrl').value) !== saved.url;
+  }
+  function renderGithubAccelerator(){
+    if(!githubAccelerator) return;
+    var state = githubAccelerator, s = state.status, pending = state.pending;
+    var reason = state.error ? '请点击“刷新状态”核实后再操作。' : kernelTask.statusRequest ? '正在确认服务状态…' :
+      kernelTask.submitting || kernelTask.clearing || kernelRunning() ? '维护中，完成后可操作。' :
+      kernelLocked() ? '无法确认任务状态，请点击“刷新状态”。' : kernelTask.checking ? '检查更新中，完成后可操作。' :
+      gatewayHeld() ? gatewayHoldTip() : !s ? '正在读取设置…' : '';
+    setText('updGithubState', (state.error ? '状态未知' : !s ? '状态未读取' : s.enabled ? '已启用' : '已停用') + (state.dirty ? ' · 未保存' : ''));
+    kernelEl('updGithubState').dataset.tone = !state.error && s && s.enabled ? 'ok' : '';
+    setAttr('updGithubCard', 'aria-busy', String(!!pending));
+    var off = !githubAcceleratorCanEdit();
+    setDisabled('updGithubFields', off);
+    setDisabled('updGithubClear', off || !kernelEl('updGithubUrl').value);
+    setDisabled('updGithubChoose', off || !githubHistoryItems().length);
+    var inHistory = githubHistoryItems().indexOf(githubAcceleratorUrl(kernelEl('updGithubUrl').value)) !== -1;
+    setAttr('updGithubClear', 'aria-label', pending === 'delete' ? '正在从历史删除地址' : inHistory ? '从历史删除并清空加速地址' : '清空加速地址');
+    setAttr('updGithubClear', 'title', inHistory ? '从历史删除此地址并清空输入，不改变当前生效设置' : '仅清空输入，不改变当前生效设置');
+    renderGithubHistory();
+    setDisabled('updGithubSave', off || !!pending);
+    setDisabled('updGithubTest', off || !!pending || !kernelEl('updGithubUrl').value.trim());
+    setDisabled('updGithubRefresh', !!pending);
+    setText('updGithubSave', pending === 'save' ? '保存中…' : kernelEl('updGithubUrl').value.trim() ? '保存并启用' : '停用加速');
+    setText('updGithubTest', pending === 'test' ? '测试中…' : '测试地址');
+    setText('updGithubRefresh', pending === 'read' ? '刷新中…' : '刷新状态');
+    setText('updGithubLock', reason);
+    var result = state.measurement, stale = state.measuredRevision !== state.revision;
+    kernelEl('updGithubDiagnosis').hidden = !result || stale;
+    kernelEl('updGithubTestDetails').hidden = !result || stale;
+    if(!result || stale) kernelEl('updGithubTestDetails').open = false;
+    setText('updGithubMeasurementNote', result ? (stale ? '地址已修改，请重新测试。' :
+      (result.route === 'proxy' ? '通过代理连接加速服务' : '直连加速服务') + ' · 本次测试不保存设置') : '');
+  }
+  function acceptGithubAccelerator(data, revision, replaceDraft){
+    if(!data || data.ok !== true || typeof data.url !== 'string' || githubAcceleratorUrl(data.url) !== data.url ||
+        typeof data.enabled !== 'boolean' || typeof data.gitEnabled !== 'boolean' || data.enabled !== !!data.url || (!data.enabled && data.gitEnabled) ||
+        !Array.isArray(data.history) || data.history.some(function(url){ return !url || githubAcceleratorUrl(url) !== url; }) || new Set(data.history).size !== data.history.length) {
+      throw new Error('GitHub 加速状态无效');
+    }
+    // GET 和保存都可能迟到，只有仍属同一份草稿的响应才能回填输入框。
+    if(revision === githubAccelerator.revision && (replaceDraft || !githubAccelerator.dirty)) {
+      if(githubAcceleratorUrl(kernelEl('updGithubUrl').value) !== data.url) githubAccelerator.revision++;
+      kernelEl('updGithubUrl').value = data.url;
+    }
+    githubAccelerator.status = data;
+    githubAccelerator.error = '';
+    githubAcceleratorDirty();
+  }
+  async function githubAcceleratorApi(path, method, body){
+    var controller = new AbortController(), timer = setTimeout(function(){ controller.abort(); }, method === 'GET' ? 15000 : 75000);
+    try {
+      if(method !== 'GET') await fetchToken(controller.signal);
+      return await api('/api/github-accelerator' + path, method, body, controller.signal);
+    } finally { clearTimeout(timer); }
+  }
+  function githubAcceleratorFeedback(text, failed){
+    noticeEnd('updGithubResult');
+    inlineNotice('updGithubResult', text, failed ? 'error' : 'info', failed ? 'failure' : 'result');
+  }
+  window.refreshGithubAccelerator = function(){
+    var state = githubAccelerator;
+    if(state.request) return state.request;
+    if(state.pending) return Promise.resolve();
+    var revision = state.revision;
+    state.pending = 'read';
+    pollKernelTask();
+    state.request = githubAcceleratorApi('', 'GET').then(function(data){
+      acceptGithubAccelerator(data, revision, false);
+      noticeEnd('updGithubResult');
+    }).catch(function(error){
+      state.error = 'GitHub 加速状态读取失败：' + error.message;
+      githubAcceleratorFeedback(state.error + ' 请点击“刷新状态”。', true);
+    }).finally(function(){ state.pending = ''; state.request = null; renderGithubAccelerator(); });
+    renderGithubAccelerator();
+    return state.request;
+  };
+  function renderGithubMeasurement(result){
+    if(!result || typeof result.ok !== 'boolean' || ['direct','proxy'].indexOf(result.route) === -1 ||
+        !['download','range','git'].every(function(key){ return result[key] && typeof result[key].ok === 'boolean'; }) || result.ok !== result.download.ok) {
+      throw new Error('测试数据无效');
+    }
+    ['statusCode','bytes','durationMs'].forEach(function(key){
+      var value = result.download[key];
+      if(value != null && (!Number.isFinite(value) || value < 0)) throw new Error('测试数据无效');
+    });
+    var details = [], labels = { download: '文件下载', range: '分段请求', git: 'Git 连接' };
+    ['download','range','git'].forEach(function(key){
+      var point = result[key], prefix = 'updGithub' + (key === 'download' ? 'Download' : key === 'range' ? 'Range' : 'Git');
+      var untested = key === 'range' && !result.download.ok && !point.ok;
+      setText(prefix + 'State', untested ? '未测试' : point.ok ? '通过' : '未通过');
+      kernelEl(prefix + 'State').dataset.tone = untested ? '' : point.ok ? 'ok' : 'error';
+      var detail;
+      if(key === 'download') detail = point.ok ? '测试文件下载正常' : '测试文件下载未通过';
+      else if(key === 'range') detail = untested ? '文件测试未通过，未测试分段请求' : point.ok ? '测试文件支持分段请求' : '未确认分段请求支持';
+      else detail = point.ok ? 'Git 协议测试通过' : '源码下载不使用此加速地址';
+      setText(prefix + 'Detail', detail);
+      var technical = [labels[key] + '：' + detail];
+      if(typeof point.error === 'string' && point.error) technical.push(point.error);
+      if(key === 'download') {
+        var stats = [];
+        if(point.statusCode != null) stats.push('HTTP ' + point.statusCode);
+        if(point.bytes != null) stats.push(point.bytes + ' B');
+        if(point.durationMs != null) stats.push(Math.round(point.durationMs) + ' ms');
+        if(stats.length) technical.push(stats.join(' · '));
+      }
+      details.push(technical.join('\n'));
+    });
+    setText('updGithubTestDetailText', details.join('\n\n'));
+  }
+  async function mutateGithubAccelerator(kind){
+    var state = githubAccelerator;
+    if(state.pending || !githubAcceleratorCanEdit()) return;
+    var url = githubAcceleratorUrl(kernelEl('updGithubUrl').value);
+    if(url === null || (kind === 'test' && !url)) {
+      githubAcceleratorFeedback('请填写 HTTPS 加速地址，不带账号、密码或 ?、#、= 等参数。', true);
+      return;
+    }
+    var revision = state.revision;
+    state.pending = kind;
+    if(kind === 'test') { state.measurement = null; state.measuredRevision = -1; }
+    noticeEnd('updGithubResult');
+    renderGithubAccelerator();
+    try {
+      var data = await githubAcceleratorApi(kind === 'test' ? '/test' : '', kind === 'test' ? 'POST' : 'PATCH', { url: url });
+      if(kind === 'test') {
+        // HTTP 200 的 ok:false 是有效的细分检测结果，不当作传输错误丢弃。
+        renderGithubMeasurement(data);
+        state.measurement = data; state.measuredRevision = revision;
+      } else {
+        acceptGithubAccelerator(data, revision, true);
+        githubAcceleratorFeedback(!data.enabled ? 'GitHub 加速已停用，保存过的地址仍可选择。' : data.gitEnabled ? '已保存并启用，文件和源码下载使用此地址。' : '已保存并启用，文件下载使用此地址；源码下载不使用此加速地址。', false);
+      }
+    } catch(error){
+      var text = (kind === 'test' ? '测试失败：' : '保存结果未确认：') + error.message;
+      if(kind === 'save') { state.error = text; text += ' 可能已保存，请点击“刷新状态”核实后再操作。'; }
+      githubAcceleratorFeedback(text, true);
+      if(error.status === 409) pollKernelTask();
+    } finally { state.pending = ''; renderGithubAccelerator(); }
+  }
+  window.saveGithubAccelerator = function(){ return mutateGithubAccelerator('save'); };
+  window.testGithubAccelerator = function(){ return mutateGithubAccelerator('test'); };
+  function editGithubAccelerator(){
+    githubAccelerator.revision++;
+    githubAcceleratorDirty();
+    noticeEnd('updGithubResult');
+    renderGithubAccelerator();
+  }
+  kernelEl('updGithubUrl').addEventListener('input', function(){ closeGithubHistory(); editGithubAccelerator(); });
+  kernelEl('updGithubUrl').addEventListener('click', function(){
+    if(!githubAcceleratorCanEdit()) return;
+    githubAccelerator.historyOpen = true; renderGithubHistory();
+  });
+  kernelEl('updGithubCombo').addEventListener('keydown', function(event){
+    if(event.isComposing || event.keyCode === 229) return;
+    var state = githubAccelerator, items = githubHistoryItems();
+    if(event.key === 'Escape' || event.key === 'Tab'){ closeGithubHistory(); return; }
+    if(!githubAcceleratorCanEdit() || !items.length) return;
+    if(event.key === 'ArrowDown' || event.key === 'ArrowUp'){
+      event.preventDefault(); state.historyOpen = true;
+      state.historyIndex = event.key === 'ArrowDown' ? (state.historyIndex + 1) % items.length :
+        (state.historyIndex < 0 ? items.length - 1 : (state.historyIndex + items.length - 1) % items.length);
+      renderGithubHistory();
+      kernelEl('github-option-' + state.historyIndex).scrollIntoView({block:'nearest'});
+    } else if(event.key === 'Enter' && state.historyOpen && state.historyIndex >= 0){
+      event.preventDefault(); selectGithubHistory(state.historyIndex);
+    }
+  });
+  document.addEventListener('pointerdown', function(event){
+    if(githubAccelerator.historyOpen && !kernelEl('updGithubCombo').contains(event.target)) closeGithubHistory();
+  });
+  window.clearGithubAccelerator = async function(){
+    if(!githubAcceleratorCanEdit() || githubAccelerator.pending) return;
+    var state = githubAccelerator, url = githubAcceleratorUrl(kernelEl('updGithubUrl').value), revision = state.revision, removed = false;
+    closeGithubHistory();
+    if(url && githubHistoryItems().indexOf(url) !== -1){
+      state.pending = 'delete'; renderGithubAccelerator();
+      try {
+        var data = await githubAcceleratorApi('/history', 'DELETE', {url:url});
+        acceptGithubAccelerator(data);
+        removed = true;
+      } catch(error){
+        state.error = '历史删除结果未确认，请点击“刷新状态”核实后再操作。';
+        githubAcceleratorFeedback(state.error, true);
+        if(error.status === 409) pollKernelTask();
+        return;
+      } finally { state.pending = ''; renderGithubAccelerator(); }
+    }
+    if(state.revision === revision){ kernelEl('updGithubUrl').value = ''; editGithubAccelerator(); }
+    if(removed) githubHistoryRemovedNote();
+  };
+  var githubNoteTimer = null;
+  // 借用说明行显示删除结果，不另起一行顶动页面；5 秒后恢复原说明。
+  function githubHistoryRemovedNote(){
+    var note = kernelEl('updGithubNote');
+    if(!note.dataset.text) note.dataset.text = note.textContent;
+    note.textContent = '已从历史删除此地址。';
+    clearTimeout(githubNoteTimer);
+    githubNoteTimer = setTimeout(function(){ githubNoteTimer = null; note.textContent = note.dataset.text; }, 5000);
   }
 
   var kernelTask = { kernel: null, job: null, next: 0, known: false, submitting: false, submissionAttempted: false,
@@ -6048,6 +6391,7 @@
         Array.prototype.every.call(steps.children, function(step){ return step.dataset.state === 'complete'; })) kernelEl('kernelJobState').hidden = true;
     syncMaintenanceNav();
     renderUpdateProxy();
+    renderGithubAccelerator();
     renderKernelChannel();
   }
   async function kernelApi(path, method, body){
@@ -6056,6 +6400,7 @@
     try {
       return await api(path, method || 'GET', body, controller.signal, function(err, data){
         if(data && data.job) rememberKernelIdentifiers(data.job);
+        if(data && typeof data.code === 'string') err.code = data.code;
         err.detail = data ? [data.error, data.message, data.reason, data.details].filter(Boolean).map(function(x){
           return typeof x === 'string' ? x : JSON.stringify(x);
         }).join(' · ') : err.message;
@@ -6347,7 +6692,8 @@
     } catch(err){
       var detail = String(err.detail || err.message || err);
       kernelDiagnostic(detail);
-      kernelTask.notice = err.status === 409 ? (/selection.?changed/i.test(detail) ? '更新目标已变化，请重新检查。' : '已有内核任务进行中，正在读取状态。') :
+      kernelTask.notice = err.code === 'backup-required' ? detail + '。到“备份”页点“立即备份”，完成后再回来操作。' :
+        err.status === 409 ? (/selection.?changed/i.test(detail) ? '更新目标已变化，请重新检查。' : '已有内核任务进行中，正在读取状态。') :
         '提交结果未知，请查看日志并确认后台状态；界面失败不代表后台停止。';
       kernelTask.known = false;
     } finally {
@@ -6390,7 +6736,7 @@
   function renderLatestKernelVersion(data){
     var latEl = kernelEl('updateLatestVer'), build = kernelEl('updateLatestBuild');
     var parsed = parseVersionText(data.latest), date = commitDayLabel(data.targetDate);
-    latEl.textContent = data.channel === 'main' ? '上游提交' + (date ? ' (' + date + ')' : '') : datedVersionLabel(parsed) || '--';
+    latEl.textContent = datedVersionLabel(parsed) || (data.channel === 'main' ? '上游提交' + (date ? ' (' + date + ')' : '') : '--');
     var code = commitShort(data.targetSha, 8) || (parsed && parsed.code) || '';
     build.textContent = code ? '构建 ' + code : '';
     build.hidden = !build.textContent;
@@ -7170,11 +7516,10 @@
   }
 
   initUiPreferences();
-  // URL 优先，旧入口回到概览，不迁移、清理或覆盖既有浏览器存储。
+  // 只认 URL 里的 view，其余一律回到概览；不读取上次停留的页面，也不清理既有浏览器存储。
   (function(){
     var view = new URLSearchParams(window.location.search).get('view');
-    if(!view){ try { view = localStorage.getItem('hermes_view'); } catch(e){} }
-    if(['overview', 'webapp', 'models', 'settings', 'channels', 'backup', 'update'].indexOf(view) === -1) view = 'overview';
+    if(['overview', 'webapp', 'models', 'proxy', 'settings', 'backup', 'update'].indexOf(view) === -1) view = 'overview';
     window.__deepLinked = true;
     switchView(view);
   })();
@@ -7238,6 +7583,7 @@
       latEl.style.color = 'var(--text3)';
     }
     cell.title = '';
+    apiGet('/api/system').then(function(s){ showAppVersion(s && s.app_version); }).catch(function(){});
     var d = null;
     try {
       d = await apiGet('/api/update/check' + (force ? '?force=1' : ''), controller.signal);
@@ -7289,32 +7635,32 @@
   fetchToken().catch(function(){}).then(function(){
     // P0：首视图（概览）核心状态数据，令牌就绪后立即拉取，返回即填充
     refresh();
+    refreshSysInfoDelayed();
     webappInitialized = true;
     refreshWebApp();
-    refreshDashboard();
     // 首屏落在对话页时，令牌就绪后立即接入内嵌 WebApp（switchView 早于令牌到达，那次已被跳过）
     if(document.getElementById('viewWebapp').classList.contains('active')) embedWebApp(false);
     if(document.getElementById('viewUpdate').classList.contains('active')) refreshKernelTask();
     if(document.getElementById('viewBackup').classList.contains('active')) backupEnter();
-    if(document.getElementById('viewSettings').classList.contains('active')){ refreshWebappExternal(); refreshUpdateProxy(); }
+    if(document.getElementById('viewSettings').classList.contains('active')) refreshWebappExternal();
+    if(document.getElementById('viewProxy').classList.contains('active')){ refreshUpdateProxy(); refreshGithubAccelerator(); }
     // P1：非首屏模块空闲预取，三者互不依赖、并行发起，延后到浏览器空闲再发，
     // 避免与 P0 状态请求争抢后端响应。各自失败静默，进入对应视图时会重新拉取
     var prefetchSecondary = function(){
       // 预加载模型配置，避免首次打开"添加模型服务"时预设列表为空
       settingsEnsureLoaded().catch(function(){});
-      // 预加载通讯平台列表，用户点进“通讯”时直接渲染缓存，不再等待加载
+      // 预加载通讯平台列表，用户进入设置页时直接渲染缓存，不再等待加载
       channelsFetch().catch(function(){});
-      // 设置首屏不检查更新，离开设置页时再补读版本徽章。
-      if(!document.getElementById('viewSettings').classList.contains('active') && !appVersionRequest) initVersionChip();
+      // 加速页首屏不检查更新，离开加速页时再补读版本徽章。
+      if(!document.getElementById('viewProxy').classList.contains('active') && !appVersionRequest) initVersionChip();
     };
     if (window.requestIdleCallback) { requestIdleCallback(prefetchSecondary, { timeout: 2000 }); }
     else { setTimeout(prefetchSecondary, 600); }
   });
   setInterval(function(){
     refresh();
-    // 概览的三项手动控制也需要独立状态，不能只在设置页刷新。
+    // 概览的手动控制也需要独立状态，不能只在设置页刷新。
     refreshWebApp();
-    refreshDashboard();
   }, 10000);
   var connectionRefreshTimer = null;
   function scheduleConnectionRefresh(){
@@ -7323,11 +7669,10 @@
       connectionRefreshTimer = null;
       refresh();
       refreshWebApp();
-      refreshDashboard();
     }, 1000);
   }
   window.addEventListener('online', scheduleConnectionRefresh);
-  // 从后台切回时尽快重读一次，缩短“连接中”的停留时间。
+  // 从后台切回时尽快重读一次，缩短状态过时的时间。
   document.addEventListener('visibilitychange', function(){
     if(document.visibilityState === 'visible') scheduleConnectionRefresh();
   });

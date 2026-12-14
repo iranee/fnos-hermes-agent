@@ -1,22 +1,12 @@
 import { readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { posix as path } from "node:path";
 
-export const DASHBOARD_ARGS = ["-m", "hermes_cli.main", "dashboard", "--host", "127.0.0.1",
-  "--port", "9119", "--no-open", "--skip-build", "--isolated"];
-
-export function dashboardArgs(port = 9119) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Dashboard port");
-  return DASHBOARD_ARGS.map((value, index) => index === 6 ? String(port) : value);
-}
-
-export function createGatewayOwnership(options) { return createOwnership(options, "Gateway"); }
-export function createDashboardOwnership(options) { return createOwnership(options, "Dashboard"); }
-
-function createOwnership({ appDir, dataDir, platform = process.platform, getPort = () => 9119,
+export function createGatewayOwnership({ appDir, dataDir, runtimeDir = dataDir, platform = process.platform,
   readFile = readFileSync, readlink = readlinkSync, realpath = realpathSync, statFile = statSync,
   uid = process.getuid?.(), kill = process.kill.bind(process),
-  now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }, role) {
-  const bin = `${dataDir}/venv/bin`;
+  now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  const role = "Gateway";
+  const bin = `${runtimeDir}/venv/bin`;
   const python = new Set([`${bin}/python`, `${bin}/python3`]);
   const expectedEnv = { APP_DIR: appDir, DATA_DIR: dataDir, HERMES_HOME: dataDir, HOME: dataDir };
   const validPid = pid => Number.isSafeInteger(pid) && pid > 1;
@@ -29,20 +19,18 @@ function createOwnership({ appDir, dataDir, platform = process.platform, getPort
     if (!/^[RSDZTtXxKWPI]$/.test(fields[0]) || !/^\d+$/.test(fields[19] || "")) throw new Error("Invalid proc state/starttime");
     return { starttime: fields[19], state: fields[0] };
   }
-  function commandMatches(argv, expected) {
+  function commandMatches(argv) {
     // 仅规范化本实例 Python 的可选 -P -m，后续仍使用原有精确参数规则。
     if (python.has(argv[0]) && argv[1] === "-P" && argv[2] === "-m") argv = [argv[0], ...argv.slice(2)];
-    if (role === "Dashboard") {
-      const args = dashboardArgs(expected?.port ?? getPort());
-      return python.has(argv[0]) && argv.length === args.length + 1 && args.every((arg, i) => argv[i + 1] === arg);
-    }
     let args;
     if (argv[0] === `${bin}/hermes`) args = argv.slice(1);
     else if (python.has(argv[0]) && argv[1] === `${bin}/hermes`) args = argv.slice(2);
     else if (python.has(argv[0]) && argv[1] === "-m" && argv[2] === "hermes_cli.main") args = argv.slice(3);
     else return false;
-    return args[0] === "gateway" && args[1] === "run" &&
-      (args.length === 2 || (args.length === 3 && args[2] === "--quiet"));
+    // 面板只这样启动；内核客户端自己拉起的那种带 --profile、--idle-exit，不算面板的。
+    const flags = args.slice(2);
+    return args[0] === "gateway" && args[1] === "run" && flags.length <= 2 &&
+      flags.every((flag, index) => flag === ["--quiet", "--external-supervisor"][index]);
   }
   const dead = snapshot => ["Z", "X", "x"].includes(snapshot.state);
   const hasManaged = expected => expected != null && "managed" in Object(expected);
@@ -58,9 +46,11 @@ function createOwnership({ appDir, dataDir, platform = process.platform, getPort
     if (!record || typeof record !== "object" || Array.isArray(record) ||
         Reflect.ownKeys(record).length !== keys.length ||
         !keys.every(key => Object.hasOwn(record, key)) ||
-        typeof record.id !== "string" || record.id.length !== 32 || !/^[0-9a-f]{32}$/.test(record.id) ||
+        typeof record.id !== "string" || !(record.id === "package" || /^[0-9a-f]{32}$/.test(record.id)) ||
         typeof record.token !== "string" || record.token.length !== 64 || !/^[0-9a-f]{64}$/.test(record.token) ||
-        !canonicalPath(record.root) || record.root !== `${dataDir}/.hermes-src/${record.id}/src`) {
+        !canonicalPath(record.root) || (record.id === "package"
+          ? !(within(appDir, record.root) || within(runtimeDir, record.root))
+          : record.root !== `${runtimeDir}/.hermes-src/${record.id}/src`)) {
       throw new Error(`Invalid ${role} ${claiming ? "launch" : "managed"} record`);
     }
     if (!Number.isSafeInteger(uid) || uid <= 0) throw new Error("Managed UID must be a positive integer");
@@ -82,7 +72,8 @@ function createOwnership({ appDir, dataDir, platform = process.platform, getPort
     return entries;
   }
   function managedEnvironment(record) {
-    return { ...expectedEnv, FNOS_KERNEL_ID: record.id, FNOS_KERNEL_ROOT: record.root,
+    return { ...expectedEnv,
+      ...(record.id === "package" ? { HERMES_INSTALL_ROOT: record.root } : { FNOS_KERNEL_ID: record.id, FNOS_KERNEL_ROOT: record.root }),
       FNOS_LAUNCH_TOKEN: record.token, FNOS_LAUNCH_ROLE: role };
   }
   function checkEnvironment(entries, required, managed) {
@@ -106,32 +97,32 @@ function createOwnership({ appDir, dataDir, platform = process.platform, getPort
         realpath(procPath) !== link || realpath(link) !== link) throw new Error(`Unverifiable ${procPath}`);
     return link;
   }
-  function osEvidence(pid, root) {
+  function osEvidence(pid, record) {
     const text = readFile(`/proc/${pid}/status`, "utf8");
     const lines = text.split("\n").filter(line => line.startsWith("Uid:"));
     const match = lines.length === 1 && /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]*$/.exec(lines[0]);
     if (!text.endsWith("\n") || !match || !match.slice(1).every(value => Number(value) === uid)) {
       throw new Error("Unverifiable proc status UID");
     }
-    const resolvedRoot = realpath(root), tools = realpath(`${dataDir}/tools`);
-    if (!canonicalPath(resolvedRoot) || !canonicalPath(tools)) throw new Error("Invalid managed realpath");
+    const resolvedRoot = realpath(record.id === "package" ? dataDir : record.root), runtime = realpath(runtimeDir);
+    if (!canonicalPath(resolvedRoot) || !canonicalPath(runtime)) throw new Error("Invalid managed realpath");
     const cwd = actualPath(`/proc/${pid}/cwd`), exe = actualPath(`/proc/${pid}/exe`);
     if (cwd !== resolvedRoot) throw new Error("Managed cwd does not match kernel root");
-    if (!within(tools, exe)) throw new Error("Managed exe is outside tools");
+    if (!within(runtime, exe)) throw new Error("Managed exe is outside runtime");
     const file = statFile(`/proc/${pid}/exe`), installed = statFile(exe);
     if (!file.isFile() || !installed.isFile() || !(file.mode & 0o111) || !sameFile(file, installed)) {
       throw new Error("Managed exe is not the same regular executable file");
     }
-    return { uid, exe, cwd, tools, file };
+    return { uid, exe, cwd, runtime, file };
   }
   function sameFile(a, b) {
     return ["dev", "ino", "mode", "uid", "gid"].every(key => a[key] === b[key]);
   }
   function sameEvidence(a, b) {
-    return ["uid", "exe", "cwd", "tools"].every(key => a[key] === b[key]) && sameFile(a.file, b.file);
+    return ["uid", "exe", "cwd", "runtime"].every(key => a[key] === b[key]) && sameFile(a.file, b.file);
   }
   function checkManagedIdentity(record, evidence) {
-    if (!["uid", "exe", "cwd"].every(key => record[key] === evidence[key])) throw new Error("Managed OS identity changed");
+    if (!["uid", "cwd"].every(key => record[key] === evidence[key])) throw new Error("Managed OS identity changed");
   }
   function failure(pid, error, before, expected) {
     // exe/cwd/status/cmdline/environ 缺失不能证明退出，只有 stat 缺失才算。
@@ -160,18 +151,18 @@ function createOwnership({ appDir, dataDir, platform = process.platform, getPort
         validateRecord(record, claiming);
         bootBefore = bootId();
         if (!claiming && record.bootId !== bootBefore) return { state: "replaced" };
-        evidenceBefore = osEvidence(pid, record.root);
+        evidenceBefore = osEvidence(pid, record);
         if (!claiming) checkManagedIdentity(record, evidenceBefore);
       }
       const split = text => text.endsWith("\0") ? text.slice(0, -1).split("\0") : [];
-      const argvText = readFile(`/proc/${pid}/cmdline`, "utf8");
-      // managed 只接受显式 launch 记录及 OS 证据。-c 源码和进程名不参与认领。
-      const argv = managed ? nulEntries(argvText, "cmdline") : split(argvText);
-      if (!managed && !commandMatches(argv, expected)) throw new Error(`${role} command does not belong to this application`);
+      // 已登记进程可能由上游改写标题，归属由启动标识和操作系统身份共同证明。
+      if (!managed && !commandMatches(split(readFile(`/proc/${pid}/cmdline`, "utf8")))) {
+        throw new Error(`${role} command does not belong to this application`);
+      }
       const envText = readFile(`/proc/${pid}/environ`, "utf8");
       checkEnvironment(managed ? nulEntries(envText, "environ") : split(envText),
         managed ? managedEnvironment(record) : expectedEnv, managed);
-      const evidenceAfter = managed ? osEvidence(pid, record.root) : null;
+      const evidenceAfter = managed ? osEvidence(pid, record) : null;
       const bootAfter = managed ? bootId() : null;
       const after = stat(pid);
       if (before.starttime !== after.starttime || (managed && bootBefore !== bootAfter)) return { state: "replaced" };
@@ -196,7 +187,9 @@ function createOwnership({ appDir, dataDir, platform = process.platform, getPort
       if (latest.starttime !== identity.starttime || dead(latest)) return false;
       if (hasManaged(identity)) {
         if (bootId() !== identity.managed.bootId) return false;
-        checkManagedIdentity(identity.managed, osEvidence(identity.pid, identity.managed.root));
+        const evidence = osEvidence(identity.pid, identity.managed);
+        checkManagedIdentity(identity.managed, evidence);
+        if (evidence.exe !== result.identity.managed.exe) throw new Error("Managed executable changed before signal");
         const final = stat(identity.pid);
         if (final.starttime !== identity.starttime || dead(final)) return false;
       }

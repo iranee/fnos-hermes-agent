@@ -1,12 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebappError } from "./webapp-runtime.js";
 
-export function createKernelMaintenance({ drain, inspectGateway, inspectDashboard, control,
-  stopGateway, startGateway, dashboard, gatewayHealthy, webappHealthy,
+export function createKernelMaintenance({ drain, inspectGateway, control,
+  stopGateway, startGateway, gatewayHealthy, webappHealthy,
   stopping = () => false, kernelMissing = () => false, waitMs = 60000, pollMs = 600 }) {
   let active = false;
-  function inspect(read) {
-    const state = read();
+  function inspect() {
+    const state = inspectGateway();
     if (!["owned", "gone"].includes(state.state)) throw new WebappError(state.reason || "Service identity cannot be verified", 409);
     return state.state === "owned";
   }
@@ -14,27 +14,17 @@ export function createKernelMaintenance({ drain, inspectGateway, inspectDashboar
     if (stopping() || signal?.aborted) return;
     const config = await control("settings");
     if (config.enabled !== snapshot.webappEnabled) throw new WebappError("WebApp enablement changed during kernel maintenance; refusing to overwrite the setting", 409);
-    const failures = [];
-    if (snapshot.gateway) {
-      try {
-        if (!inspect(inspectGateway)) await startGateway();
-        const deadline = Date.now() + waitMs;
-        let healthy = false;
-        while (Date.now() < deadline) {
-          signal?.throwIfAborted();
-          if (stopping()) return;
-          if (!inspect(inspectGateway)) throw new WebappError("Gateway exited while restoring services");
-          healthy = await gatewayHealthy() && (!snapshot.webappEnabled || await webappHealthy());
-          if (healthy) break;
-          await sleep(pollMs, undefined, { signal });
-        }
-        if (!healthy) throw new WebappError("Gateway did not become healthy after kernel maintenance");
-      } catch (error) { failures.push(error); }
+    if (!snapshot.gateway) return;
+    if (!inspect()) await startGateway();
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      if (stopping()) return;
+      if (!inspect()) throw new WebappError("Gateway exited while restoring services");
+      if (await gatewayHealthy() && (!snapshot.webappEnabled || await webappHealthy())) return;
+      await sleep(pollMs, undefined, { signal });
     }
-    if (snapshot.dashboard && !stopping() && !signal?.aborted) {
-      try { await dashboard.start(); } catch (error) { failures.push(error); }
-    }
-    if (failures.length) throw new WebappError(failures.map(error => error.message).join("; "));
+    throw new WebappError("Gateway did not become healthy after kernel maintenance");
   }
   async function resume(snapshot, options = {}) {
     try {
@@ -52,15 +42,14 @@ export function createKernelMaintenance({ drain, inspectGateway, inspectDashboar
     try {
       await drain();
       if (stopping()) throw new WebappError("Monitor is shutting down");
-      const gateway = inspect(inspectGateway);
-      const dashboardRunning = inspect(inspectDashboard);
+      const gateway = inspect();
       // The settings helper imports the kernel itself, so it cannot run without one.
-      if (!gateway && !dashboardRunning && kernelMissing()) {
-        return { gateway: false, dashboard: false, webappEnabled: null, kernelMissing: true };
+      if (!gateway && kernelMissing()) {
+        return { gateway: false, webappEnabled: null, kernelMissing: true };
       }
       const config = await control("settings");
       if (typeof config.enabled !== "boolean" || config.error) throw new WebappError(config.error || "Cannot read WebApp enablement");
-      snapshot = { gateway, dashboard: dashboardRunning, webappEnabled: config.enabled };
+      snapshot = { gateway, webappEnabled: config.enabled };
       if (gateway) {
         try { await control("idle"); }
         catch (error) {
@@ -73,9 +62,8 @@ export function createKernelMaintenance({ drain, inspectGateway, inspectDashboar
           throw error;
         }
       }
-      if (dashboardRunning) { mayHaveStopped = true; await dashboard.stop(); }
       if (gateway) { mayHaveStopped = true; await stopGateway(); }
-      if (inspect(inspectGateway) || inspect(inspectDashboard)) throw new WebappError("Services are still running after maintenance stop", 409);
+      if (inspect()) throw new WebappError("Services are still running after maintenance stop", 409);
       return snapshot;
     } catch (error) {
       try { if (snapshot && mayHaveStopped) await restore(snapshot); }

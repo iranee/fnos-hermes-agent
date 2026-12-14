@@ -6,7 +6,7 @@
   'use strict';
   if (window.__fnosWebappPatch) return;
 
-  const VERSION = '33';
+  const VERSION = '38';
   const TAG = '[fnos-webapp-patch]';
   const touchQuery = window.matchMedia ? window.matchMedia('(hover: none), (pointer: coarse)') : null;
   const narrowQuery = window.matchMedia ? window.matchMedia('(max-width: 639.98px)') : null;
@@ -27,6 +27,55 @@
   function readStorage(key) {
     try { return localStorage.getItem(key); } catch { return null; }
   }
+
+  /* ---- 修补 14：嵌在面板「对话」页时，明暗跟随面板（上游 v1.0.0 themes/context.tsx、hooks/use-media-query.ts）----
+     上游「跟随系统」档用 matchMedia('(prefers-color-scheme: dark)') 定明暗，只认系统设置，面板切到深色或浅色时不跟着变。
+     嵌在面板里时，这条查询改读面板 <body theme-mode> 的当前值，面板切换时派发 change。
+     WebApp 外观里选了浅色或深色的仍按所选；不读写已保存的偏好。单独打开 WebApp 时不生效。 */
+  const SCHEME_QUERY = /^\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)$/;
+  function panelBody() {
+    if (window.parent === window) return null;
+    try {
+      const body = window.parent.document.body;
+      return body && body.hasAttribute('theme-mode') ? body : null;
+    } catch { return null; }
+  }
+  function followPanelScheme() {
+    const body = panelBody();
+    if (!body || !window.matchMedia) return;
+    const nativeMatchMedia = window.matchMedia.bind(window);
+    const panelDark = () => body.getAttribute('theme-mode') === 'dark';
+    const lists = {};
+    const schemeList = scheme => {
+      if (!lists[scheme]) {
+        const list = new EventTarget();
+        Object.defineProperties(list, {
+          matches: { get: () => panelDark() === (scheme === 'dark') },
+          media: { value: '(prefers-color-scheme: ' + scheme + ')' },
+        });
+        list.onchange = null;
+        list.addListener = listener => list.addEventListener('change', listener);
+        list.removeListener = listener => list.removeEventListener('change', listener);
+        lists[scheme] = list;
+      }
+      return lists[scheme];
+    };
+    window.matchMedia = query => {
+      const hit = SCHEME_QUERY.exec(String(query).trim());
+      return hit ? schemeList(hit[1]) : nativeMatchMedia(query);
+    };
+    let dark = panelDark();
+    new MutationObserver(() => {
+      if (panelDark() === dark) return;
+      dark = panelDark();
+      for (const list of Object.values(lists)) {
+        const event = new MediaQueryListEvent('change', { matches: list.matches, media: list.media });
+        list.dispatchEvent(event);
+        if (typeof list.onchange === 'function') list.onchange(event);
+      }
+    }).observe(body, { attributes: true, attributeFilter: ['theme-mode'] });
+  }
+  followPanelScheme();
 
   // 上游先读取已保存的 display.language。只有未选语言时才使用这个界面默认值，不写配置。
   function patchBrowserLocale(bridge) {
@@ -209,13 +258,16 @@
     const title = (pill.getAttribute('aria-label') || '').replace(PIN_SUFFIX, '');
     return /^(?:模型|Model) · [\s\S]+: ([\s\S]+)$/.exec(title)?.[1]?.trim() || null;
   }
+  // v1.0.0 / main（2026-12）model-pill.tsx：没有提供方时按钮标题只是「切换模型」，上面的标题模板对不上；
+  // 按钮固定带 data-testid="model-pill"，认按钮以它为准，标题模板只留给没有这个属性的旧版。
+  const modelPill = pill => Boolean(pill?.matches(MODEL_TRIGGER) && (pill.getAttribute('data-testid') === 'model-pill' || modelName(pill)));
   function linkedModelMenu(input) {
     if (!(input instanceof HTMLInputElement) || !input.matches('[data-slot="dropdown-menu-search"] > input[type="text"]')) return null;
     const menu = input.closest('[data-slot="dropdown-menu-content"][role="menu"]');
     if (!menu) return null;
     const labels = (menu.getAttribute('aria-labelledby') || '').split(/\s+/);
     for (const pill of document.querySelectorAll(MODEL_TRIGGER)) {
-      if (!modelName(pill)) continue;
+      if (!modelPill(pill)) continue;
       const controls = pill.getAttribute('aria-controls');
       if (controls && menu.id !== controls) continue;
       if ((controls && menu.id === controls) || (pill.id && labels.includes(pill.id))) return menu;
@@ -237,8 +289,16 @@
   // 编辑模型弹窗只在触屏或窄屏上拦，免得一打开键盘就盖住半个列表；桌面保持上游的自动聚焦。
   const handheld = () => Boolean((touchQuery && touchQuery.matches) || (narrowQuery && narrowQuery.matches));
   const mobileModelInput = input => browserHost() && (linkedModelMenu(input) || (handheld() && linkedModelDialog(input)));
+  // 触屏上其余选择类弹层的搜索框同样只拦打开那一次自动聚焦，免得键盘一弹就把选项盖住：
+  // 所有菜单顶部的搜索行（dropdown-menu.tsx / model-picker/filter-controls.tsx）、对话框里的列表搜索框
+  // （components/model-picker.tsx 的完整模型选择等，CommandInput autoFocus）、连接页筛选里的分类搜索。
+  // 手指点搜索框、挂载之后的程序聚焦（如「添加自定义模型」）照常。
+  const PICKER_SEARCH = '[data-slot="dialog-content"] input[data-slot="command-input"]';
+  const MOUNT_SEARCH = '[data-slot="dropdown-menu-search"] > input, .conn-filter-area-search > input, ' + PICKER_SEARCH;
+  const mountSearchInput = input => touchLayout() && input.matches(MOUNT_SEARCH);
+  const mountGuarded = input => mobileModelInput(input) || mountSearchInput(input);
   const taggedSearch = input => input.hasAttribute('data-fnos-model-search') || input.hasAttribute('data-fnos-portal-model-search') ||
-    input.hasAttribute('data-fnos-dialog-search');
+    input.hasAttribute('data-fnos-dialog-search') || input.hasAttribute('data-fnos-search-mounted');
   // 资源库页（library-page.tsx）切换标签时无条件走 closePreview()，找不到「打开预览的那一行」就把焦点
   // 落到搜索框，手机上每点一次标签都弹键盘。这个搜索框只有这一处程序聚焦，触屏上整个拦掉；
   // 手指点搜索框走浏览器自身的聚焦，不经过 focus()，不受影响。
@@ -271,14 +331,14 @@
       enumerable: inputFocusDescriptor?.enumerable || false,
       get() {
         if (this === comboChevronInput || librarySearchInput(this) || popoverSearchInput(this)) return skipFocus;
-        if (!mobileModelInput(this)) return originalInputFocus;
+        if (!mountGuarded(this)) return originalInputFocus;
         let guard = inputFocusGuards.get(this);
         if (!guard) {
           const input = this;
           guard = function (...args) {
-            if (this === input && !taggedSearch(input) && mobileModelInput(input)) {
-              // 编辑模型弹窗：焦点交给弹窗本身。不交的话 Radix 会顺着找下一个可聚焦的按钮，给它画一圈焦点框。
-              const dialog = linkedModelDialog(input);
+            if (this === input && !taggedSearch(input) && mountGuarded(input)) {
+              // 对话框：焦点交给对话框本身。不交的话 Radix 会顺着找下一个可聚焦的按钮，给它画一圈焦点框。
+              const dialog = linkedModelDialog(input) || (input.matches(PICKER_SEARCH) && input.closest('[data-slot="dialog-content"]'));
               if (dialog) HTMLElement.prototype.focus.call(dialog, { preventScroll: true });
               return;
             }
@@ -295,7 +355,7 @@
   // select() 在 Chromium 里同样会把输入框聚焦，只拦 focus() 拦不住。挂载期（未打标记）一并拦掉。
   const originalInputSelect = HTMLInputElement.prototype.select;
   HTMLInputElement.prototype.select = function (...args) {
-    if (popoverSearchInput(this) || (!taggedSearch(this) && mobileModelInput(this))) return;
+    if (popoverSearchInput(this) || (!taggedSearch(this) && mountGuarded(this))) return;
     return originalInputSelect.apply(this, args);
   };
   // 带搜索行的选择类对话框（如「新建群聊」）：Radix 挂载时把焦点给第一个可聚焦元素，也就是搜索框，
@@ -305,7 +365,7 @@
   document.addEventListener('focusScope.autoFocusOnMount', event => {
     const dialog = event.target;
     if (!touchLayout() || !(dialog instanceof HTMLElement) || !dialog.matches('[data-slot="dialog-content"]')) return;
-    if (!dialog.querySelector(FIRST_FOCUSABLE)?.matches('[data-slot="search-field"] > input')) return;
+    if (!dialog.querySelector(FIRST_FOCUSABLE)?.matches('[data-slot="search-field"] > input, input[data-slot="command-input"]')) return;
     event.preventDefault();
     dialog.focus({ preventScroll: true });
   }, true);
@@ -337,6 +397,9 @@
       input.toggleAttribute('data-fnos-model-search', Boolean(matched) && !portal);
       input.toggleAttribute('data-fnos-portal-model-search', Boolean(matched) && portal);
       if (matched) menus.add(matched);
+    }
+    for (const input of document.querySelectorAll(MOUNT_SEARCH)) {
+      if (!input.hasAttribute('data-fnos-search-mounted')) input.setAttribute('data-fnos-search-mounted', '');
     }
     for (const menu of document.querySelectorAll('[data-fnos-model-menu], [data-fnos-portal-model-menu]')) {
       if (menus.has(menu)) continue;
@@ -421,9 +484,13 @@
     attributeFilter: ['data-hermes-desktop-host', 'data-shell', 'data-slot', 'data-tour', 'aria-label', 'aria-controls', 'aria-labelledby', 'id'],
   });
   syncModelPills();
-  // iPhone Safari 会丢掉模型菜单里单次点按的合成 click（长按仍可用），上游只给对话输入框补了 touchend 聚焦。
+  // iPhone Safari 会丢掉菜单里单次点按的合成 click（长按仍可用），上游只给对话输入框补了 touchend 聚焦。
   // 菜单内的短点按改在 touchend 里直接激活，并取消浏览器随后的合成鼠标事件，安卓上不会重复触发。
   const MODEL_MENUS = MODEL_OWNERS + ', [data-fnos-attach-menu], [data-fnos-portal-attach-menu]';
+  // 其余下拉菜单、右键菜单和它们的子菜单走同一套 Radix 菜单项，同样会丢单次点按
+  // （v1.0.0 输入框的「更多选项」、对话与项目的操作菜单等）。这些菜单只接管按钮和菜单项，其余元素不拦。
+  const TAP_MENUS = MODEL_MENUS + ', [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], ' +
+    '[data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]';
   // 编辑模型弹窗的行是原生 label + Radix Switch，点按本身正常，只需要同样挡住长按弹出的外层菜单。
   const MODEL_SURFACES = MODEL_MENUS + ', [data-fnos-model-dialog]';
   // v0.23.1 SubTrigger 末尾是 i；不能 click 行（会选模型并关闭），复用 Radix 的方向键打开路径。
@@ -457,7 +524,7 @@
     const touch = event.touches.length === 1 ? event.touches[0] : null;
     const target = event.target instanceof Element ? event.target : null;
     if (touch) arrowTouch = modelMenuArrow(target);
-    menuTap = touch && target?.closest(MODEL_MENUS) && touchLayout()
+    menuTap = touch && target?.closest(TAP_MENUS) && touchLayout()
       ? { at: event.timeStamp, x: touch.clientX, y: touch.clientY, target } : null;
   }, { capture: true, passive: true });
   document.addEventListener('touchmove', event => {
@@ -471,13 +538,15 @@
     const touch = event.changedTouches[0];
     if (!began || !touch || event.touches.length || event.defaultPrevented) return;
     if (tapMoved(began, touch) || event.timeStamp - began.at > 500) return;
-    const menu = began.target.closest(MODEL_MENUS);
+    const owned = began.target.closest(MODEL_MENUS);
+    const menu = owned || began.target.closest(TAP_MENUS);
     if (!menu?.isConnected) return;
+    if (!owned && began.target.closest('input, textarea, select, [contenteditable], [role="slider"]')) return;
     // 搜索行的空白处也算点中输入框，点按不再落到菜单后面的对话输入框。
-    const searchRow = began.target.closest('[data-slot="dropdown-menu-search"]');
-    const input = began.target.closest('input') || (searchRow && !began.target.closest('button') ? searchRow.querySelector(':scope > input') : null);
+    const searchRow = owned && began.target.closest('[data-slot="dropdown-menu-search"]');
+    const input = owned && (began.target.closest('input') || (searchRow && !began.target.closest('button') ? searchRow.querySelector(':scope > input') : null));
     const control = input || began.target.closest('button, [role^="menuitem"]');
-    if (!control || !menu.contains(control)) { event.preventDefault(); return; }
+    if (!control || !menu.contains(control)) { if (owned) event.preventDefault(); return; }
     if (control.matches(':disabled, [aria-disabled="true"], [data-disabled]')) { event.preventDefault(); return; }
     // 已聚焦的输入框交给浏览器移动光标。
     if (input && document.activeElement === input) return;
@@ -1029,6 +1098,42 @@
     if (editor && editor.isConnected && document.activeElement !== editor) editor.focus();
   });
 
+  /* ---- 修补 15：新外观触屏下，回复中输入了内容，主按钮仍是停止 ----
+     上游 main 2026-12 composer/portal/portal-actions.tsx：busy 时主圆钮固定为停止，只有「有内容且不在等卡片回答」
+     时旁边才出现排队按钮（.portal-composer-queue）。手机上没有 Enter 键，这时只能排队或先停止。
+     仅浏览器宿主 + 新外观 + 触屏，同组出现排队按钮时把停止按钮画成发送；点按交给所在表单的提交，
+     忙时打断还是排队仍由上游 submitDraft 决定。按下时保留输入框焦点，与上游发送按钮的 keepEditorFocus 相同。
+     读屏名称仍是上游的「停止」；鼠标设备不接管。 */
+  const COMPOSER_STOP = '[data-portal-composer] .portal-composer-trail .portal-composer-stop';
+  const COMPOSER_SEND = 'data-fnos-composer-send';
+  const stopAsSend = stop => touchLayout() && portalShell() && stop.matches(COMPOSER_STOP) &&
+    Boolean(stop.closest('.portal-composer-trail').querySelector('.portal-composer-queue'));
+  function syncComposerSend() {
+    for (const stop of document.querySelectorAll(COMPOSER_STOP + ', [' + COMPOSER_SEND + ']')) {
+      const send = stopAsSend(stop);
+      if (stop.hasAttribute(COMPOSER_SEND) !== send) stop.toggleAttribute(COMPOSER_SEND, send);
+    }
+  }
+  const composerSend = target => {
+    const stop = target instanceof Element ? target.closest('[' + COMPOSER_SEND + ']') : null;
+    return stop && stopAsSend(stop) ? stop : null;
+  };
+  document.addEventListener('mousedown', event => {
+    if (composerSend(event.target)) event.preventDefault();
+  }, true);
+  document.addEventListener('click', event => {
+    const stop = composerSend(event.target);
+    if (!stop) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    stop.closest('form')?.requestSubmit();
+  }, true);
+  new MutationObserver(syncComposerSend).observe(document.documentElement, {
+    subtree: true, childList: true, attributes: true, attributeFilter: ['data-hermes-desktop-host', 'data-shell'],
+  });
+  touchQuery?.addEventListener?.('change', syncComposerSend);
+  syncComposerSend();
+
   // v0.23.0 根错误页由 React 管理。恢复出口仅挂在 body，不按翻译文本匹配。
   const RECOVERY_ATTR = 'data-fnos-crash-recovery';
   let recoveryEl = null;
@@ -1040,9 +1145,9 @@
   function panelBaseUrl() {
     // 只接受已核实的代理入口末尾。绝不使用 referrer、<base>、外部 query 或猜测端口。
     if (!/^https?:$/.test(location.protocol) || location.origin === 'null' ||
-        !/\/(?:webapp|dashboard)\/$/.test(location.pathname)) return null;
+        !/\/webapp\/$/.test(location.pathname)) return null;
     const url = new URL(location.href);
-    url.pathname = location.pathname.replace(/\/(?:webapp|dashboard)\/$/, '/');
+    url.pathname = location.pathname.replace(/\/webapp\/$/, '/');
     // 面板已支持 view 深链，覆盖可能记住的 webapp 视图，但不写 hermes_view 存储。
     url.search = '?view=overview';
     url.hash = '';

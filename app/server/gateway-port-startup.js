@@ -10,6 +10,22 @@ function listenerPort(url) {
   } catch { return null; }
 }
 
+// 内核的 TUI、Dashboard 等入口在没有 Gateway 时会自己拉起一只；面板认领不了它，查状态和启动都会被挡住。
+export function createForeignGatewayReclaim({ inspect, status, identify, stop, log = () => {} }) {
+  return async function reclaim() {
+    if (inspect().state !== "gone") return false;
+    const pid = (await status())?.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 1 || identify(pid).state !== "unverified") return false;
+    log(`[gateway] 发现一只不是面板启动的 Gateway（PID ${pid}），先交给内核停掉，再由面板启动`);
+    try { await stop(); }
+    catch (error) {
+      error.message = `不是面板启动的 Gateway（PID ${pid}）没能停掉，可能有会话正在进行: ${error.message}`;
+      throw error;
+    }
+    return true;
+  };
+}
+
 export function createGatewayPortStartup({ ports, control, inspect, launch, stop, healthy,
   closing = () => false, waitMs = 60000, pollMs = 600, now = Date.now,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
@@ -81,8 +97,8 @@ export function createGatewayPortStartup({ ports, control, inspect, launch, stop
       const prepared = await control("configure-default");
       const settings = await control("listener-settings");
       if (!settings?.gateway || !settings?.webapp || typeof settings.webapp.enabled !== "boolean") throw new Error("Invalid listener settings");
-      await ports.choose("gateway", { host: "127.0.0.1", preferred: settings.gateway.port, exclude: excluded.gateway });
-      if (settings.webapp.enabled) await ports.choose("webapp", { host: settings.webapp.host, preferred: settings.webapp.port, exclude: excluded.webapp });
+      await ports.choose("gateway", { host: "127.0.0.1", exclude: excluded.gateway });
+      if (settings.webapp.enabled) await ports.choose("webapp", { host: settings.webapp.host, exclude: excluded.webapp });
       else ports.adopt("webapp", settings.webapp.port);
       await control("configure-ports", { gateway: ports.get("gateway"), webapp: ports.get("webapp") });
       await launch(prepared);

@@ -1,5 +1,5 @@
 /* fnOS 面板注入内置 Hermes WebApp 的界面补丁（由 webapp-proxy 注入，不改动 hermes-src）。
-   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：33。
+   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：36。
    上游 main（2026-12）有两套外观：新外观在 <html> 上写 data-shell="portal"，经典外观没有。
    文件前面的规则服务经典外观，新外观的规则集中在文件末尾。 */
 
@@ -1038,6 +1038,11 @@ html[data-hermes-desktop-host="browser"] [data-slot="layout-tree"] div.absolute.
   html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-breadcrumb {
     margin-inline-start: 32px;
   }
+  /* 上游 1.0.3 起，设置各页左上角在这个按钮右边并排一个返回箭头（overlay-back，同样大小，间隔 6px），
+     「设置 /」返回链接再让出一个按钮加间隔的宽度。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-back"]) .portal-page-breadcrumb {
+    margin-inline-start: calc(38px + var(--portal-row-chrome, 44px));
+  }
   html[data-hermes-desktop-host="browser"][data-shell="portal"] div:has(> [data-slot="overlay-nav-toggle"]) {
     top: calc(var(--portal-space-tight, 8px) + 8px);
   }
@@ -1310,6 +1315,59 @@ html[data-hermes-desktop-host="browser"] [data-slot="layout-tree"] div.absolute.
     position: absolute;
     inset: -12px -8px;
   }
+}
+
+/* 新外观空会话的输入框（上游 v1.0.0 app/chat/stage.css）：舞台高于 34rem 时上游把输入框连同问候语
+   垂直居中，手机上输入框就悬在屏幕中间，离拇指远，键盘一弹还要跳一下。窄屏改回普通会话的贴底停靠，
+   水平居中、上下留白和顶部渐隐都按上游非空会话的写法还原；问候语仍在输入框正上方。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-chat-landing="true"] [data-slot="composer-dock"][data-redesigned-composer]:not([data-popped-out]) {
+    top: auto;
+    bottom: 0;
+    translate: -50% 0;
+    padding-top: var(--portal-composer-dock-fade);
+    padding-bottom: var(--portal-composer-dock-floor);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-chat-landing="true"] [data-slot="composer-dock"][data-redesigned-composer]:not([data-popped-out])::before {
+    content: "";
+  }
+}
+
+/* 新外观输入卡片的排版（上游 v1.0.0 / main 2026-12 app/redesign/portal-composer.css）：卡片窄于 380px 时
+   上游才让输入框独占一行、按钮另起一行，这个阈值是按 36px 的桌面按钮定的。触屏上按钮是 44px，
+   大屏手机的卡片有四百来宽，仍和「+」、模型名、语音挤在一行，输入框只剩几个字宽。
+   手机窄屏一律按上游的窄卡片写法叠放；听写和语音通话时上游另有排版，照旧排除。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-body:not([data-dictating], [data-voice-active]) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'q q q'
+      'chips chips chips'
+      'field field field'
+      'add . tools';
+    column-gap: 2px;
+    row-gap: 2px;
+  }
+}
+
+/* ---- 修补 15：新外观触屏回复中有内容时，停止按钮由 patch.js 标记为发送，外观照上游发送按钮（品牌色圆钮、向上箭头）。 ---- */
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send] {
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+}
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send]:hover:not(:disabled) {
+  background: var(--portal-surface-brand-hover);
+}
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send] > svg {
+  display: none;
+}
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send]::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 /* 两套外观通用的触屏修补：

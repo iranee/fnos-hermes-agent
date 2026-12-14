@@ -1,0 +1,1392 @@
+/* fnOS 面板注入内置 Hermes WebApp 的界面补丁（由 webapp-proxy 注入，不改动 hermes-src）。
+   每条修补标注上游版本与对应结构，上游更新后逐条核对。补丁版本：36。
+   上游 main（2026-12）有两套外观：新外观在 <html> 上写 data-shell="portal"，经典外观没有。
+   文件前面的规则服务经典外观，新外观的规则集中在文件末尾。 */
+
+/* v0.23.1 backend UpdateStatusCard：后端更新在 WebApp 中停用。隐藏原状态行与
+   「立即检查 / 更新 / 查看新内容」操作区，只显示补丁写入的当前后端版本。 */
+html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] {
+  border-color: var(--ui-stroke-secondary, #6b7280) !important;
+  background: var(--ui-bg-card, transparent) !important;
+  color: var(--ui-text-primary, inherit) !important;
+}
+html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] > :not([data-fnos-update-view]) { display: none !important; }
+[data-fnos-update-view] p { margin-bottom: 0; }
+/* 命令中心「系统」页的「更新 Hermes」被拒后显示的说明（patch.js 的 showUpdateDisabledNotice），两套外观通用。 */
+[data-fnos-update-notice] {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+  transform: translateX(-50%);
+  z-index: 2147482000;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(calc(100vw - 32px), 420px);
+  padding: 12px 16px;
+  border: 1px solid var(--ui-stroke-secondary, #6b7280);
+  border-radius: 12px;
+  background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329));
+  color: var(--ui-text-primary, inherit);
+  font-size: 14px;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+
+/* 原 compact label 只在手机显示，桌面仍保持上游 square。 */
+[data-fnos-model-name] { display: none; }
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-pill] {
+    width: auto !important;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    flex-shrink: 1 !important;
+    justify-content: flex-start;
+    gap: 4px !important;
+    padding: 0 8px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-name] {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 16px;
+    line-height: 1.25;
+  }
+  /* 上游搜索框是 bg-transparent 且无边框，手机上给它一个看得见的输入框。 */
+  html[data-hermes-desktop-host="browser"] input[data-fnos-model-search] {
+    box-sizing: border-box;
+    width: 100%;
+    height: 44px !important;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 12px !important;
+    border: 1px solid var(--ui-stroke-secondary, var(--border, #6b7280)) !important;
+    border-radius: 8px !important;
+    background: color-mix(in srgb, var(--foreground, #e9edf4) 6%, transparent) !important;
+    font-size: 16px !important;
+    line-height: normal !important;
+    touch-action: manipulation;
+  }
+  /* 手机上模型菜单适度放宽，选项不低于 40px 便于点按。面板改为不透明：主题色 --ui-bg-elevated 可能带透明度，
+     垫在不透明的 --theme-neutral-card 之上，避免看起来点穿到下面的对话区。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] {
+    width: min(340px, calc(100vw - 32px)) !important;
+    max-width: calc(100vw - 32px) !important;
+    background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329)) !important;
+    border-color: var(--border, #6b7280) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] [data-slot="dropdown-menu-search"] {
+    background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329)) !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] [class*="max-h-[max(150px,30dvh)]"] {
+    max-height: max(200px, 40dvh) !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
+    min-height: 40px;
+    font-size: 14px !important;
+    line-height: 1.3 !important;
+    padding-top: 5px !important;
+    padding-bottom: 5px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] [data-slot="dropdown-menu-label"] {
+    font-size: 12px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="dropdown-menu-search"]:has(> [data-fnos-model-close]) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 6px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-close] {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ui-text-secondary);
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* 视觉上是 26px 的圆圈，外圈留足 36px 点按区域。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-close] > svg {
+    box-sizing: content-box;
+    padding: 5px;
+    border: 1px solid var(--ui-stroke-secondary, currentColor);
+    border-radius: 50%;
+    background: var(--ui-control-hover-background, transparent);
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-close]:active > svg {
+    background: var(--ui-control-active-background, transparent);
+    color: var(--ui-text-primary, currentColor);
+  }
+  /* 收藏星：放大图标和点按区，与模型名留出间距。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] [role="menuitem"] > button[aria-pressed][type="button"] {
+    width: 32px !important;
+    height: 32px !important;
+    margin: -6px 4px -6px -8px !important;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-menu] [role="menuitem"] > button[aria-pressed][type="button"] > i.codicon {
+    font-size: 17px !important;
+  }
+  /* v0.23.1：复用行尾 i 的独立热区，不插入 React 未知的按钮。 */
+  @media (hover: none), (pointer: coarse) {
+    html[data-hermes-desktop-host="browser"] :is([data-fnos-model-menu], [data-fnos-model-submenu])
+      [data-slot="dropdown-menu-sub-trigger"][role="menuitem"]:has(> i.codicon-chevron-right:last-child) {
+      min-height: 44px;
+      padding-top: 0 !important;
+      padding-bottom: 0 !important;
+    }
+    html[data-hermes-desktop-host="browser"] :is([data-fnos-model-menu], [data-fnos-model-submenu])
+      [data-slot="dropdown-menu-sub-trigger"][role="menuitem"] > i.codicon-chevron-right:last-child {
+      display: inline-flex !important;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      flex: 0 0 44px;
+      width: 44px;
+      min-width: 44px;
+      height: 44px;
+      min-height: 44px;
+      margin-block: 0;
+      margin-inline-end: -8px;
+      pointer-events: auto;
+      touch-action: manipulation;
+      cursor: pointer;
+    }
+  }
+  /* 窄屏下父菜单已占满宽度，Radix 把二级菜单放在左右任一侧都会出屏，改为屏内铺满、垂直居中。 */
+  html[data-hermes-desktop-host="browser"] [data-radix-popper-content-wrapper]:has(> [data-fnos-model-submenu]) {
+    left: 8px !important;
+    right: 8px !important;
+    top: 50% !important;
+    min-width: 0 !important;
+    transform: translateY(-50%) !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-submenu] {
+    width: 100%;
+    max-width: none !important;
+    background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-submenu] :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
+    min-height: 44px;
+    font-size: 15px !important;
+    line-height: 1.3 !important;
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-submenu] [data-slot="dropdown-menu-label"] {
+    font-size: 12px !important;
+  }
+  /* 修补 6：附件菜单整体放大约两成（上游 w-60=240px、行 text-xs/py-1、图标 size-3.5），行高拉到 44px。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-attach-menu] {
+    width: min(288px, calc(100vw - 24px)) !important;
+    max-width: calc(100vw - 24px) !important;
+    padding: 6px !important;
+    background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-attach-menu] [data-slot="dropdown-menu-item"] {
+    min-height: 44px;
+    gap: 10px !important;
+    padding: 6px 10px !important;
+    font-size: 15px !important;
+    line-height: 1.3 !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-attach-menu] [data-slot="dropdown-menu-item"] > svg {
+    width: 17px !important;
+    height: 17px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-attach-menu] [data-slot="dropdown-menu-item"] > i.codicon {
+    font-size: 17px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-attach-menu] [data-slot="dropdown-menu-label"] {
+    padding: 4px 10px !important;
+    font-size: 12px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-attach-menu] > div:has(> kbd) {
+    padding: 6px 10px !important;
+    font-size: 13px !important;
+    line-height: 1.4;
+  }
+  /* 修补 7：「编辑模型…」打开的 ModelVisibilityDialog（上游 max-w-xs、行 text-xs/py-1、开关 h-4 w-7），
+     手机上按模型菜单的样子处理：不透明、不模糊、搜索框 44px、模型行 44px/15px，开关和复选框放大。
+     结构（dialog-content > 内容区）：dialog-header、「搜索图标 + 输入框」行、列表、底部按钮行。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] {
+    width: min(360px, calc(100vw - 24px)) !important;
+    max-width: calc(100vw - 24px) !important;
+    background: linear-gradient(var(--ui-bg-elevated, transparent), var(--ui-bg-elevated, transparent)) var(--theme-neutral-card, var(--popover, #202329)) !important;
+    border-color: var(--border, #6b7280) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] [data-slot="dialog-title"] {
+    font-size: 16px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] [data-slot="dialog-close-button"] {
+    top: 6px !important;
+    right: 6px !important;
+    width: 36px !important;
+    height: 36px !important;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div {
+    box-sizing: border-box;
+    min-height: 44px;
+    margin: 4px 12px 6px !important;
+    padding: 0 12px !important;
+    gap: 8px !important;
+    border: 1px solid var(--ui-stroke-secondary, var(--border, #6b7280));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--foreground, #e9edf4) 6%, transparent);
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div > svg {
+    width: 16px !important;
+    height: 16px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] input[data-fnos-dialog-search] {
+    height: 42px !important;
+    min-width: 0;
+    font-size: 16px !important;
+    line-height: normal !important;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div + div {
+    max-height: min(55vh, calc(100dvh - 220px)) !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] label,
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] button[data-slot="row-button"] {
+    min-height: 44px;
+    padding: 6px 12px !important;
+    font-size: 15px !important;
+    line-height: 1.3 !important;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] div:has(> button + [data-slot="checkbox"]) {
+    min-height: 40px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] div:has(> button + [data-slot="checkbox"]) > button:not([data-slot="checkbox"]) {
+    min-height: 32px;
+    font-size: 12px !important;
+  }
+  /* 尺寸用缩放，不改上游拇指位移；点按区随之放大。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] :is([data-slot="checkbox"], [data-slot="switch"]) {
+    transform: scale(1.3);
+    transform-origin: right center;
+    margin-left: 8px;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] label > button[data-slot="button"] {
+    width: 36px !important;
+    height: 36px !important;
+    margin: -6px 0 !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] label > button[data-slot="button"] > svg {
+    width: 16px !important;
+    height: 16px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] > div > div:last-child:has(> button) {
+    padding: 8px 12px !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] > div > div:last-child:has(> button) > button {
+    min-height: 44px;
+    font-size: 15px !important;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div + div > div > div:not(:has(> button)) {
+    font-size: 12px !important;
+  }
+}
+[data-fnos-model-close] { display: none; }
+
+/* v0.23.1 Select（设置模型等）：保留 Popper 定位/碰撞计算与主题，只修窄屏尺寸。
+   wrapper 的 inline min-width:max-content 与 viewport 的 trigger-width 下限会被长 ID 撑开。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"] [data-radix-popper-content-wrapper]:has(> [data-slot="select-content"]) {
+    min-width: 0 !important;
+    max-width: calc(100vw - 16px);
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="select-content"] {
+    box-sizing: border-box;
+    width: max-content;
+    min-width: min(max(9rem, var(--radix-select-trigger-width, 0px)), calc(100vw - 16px), var(--radix-select-content-available-width, 100vw));
+    max-width: min(calc(100vw - 16px), var(--radix-select-content-available-width, 100vw));
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="select-content"] [data-radix-select-viewport] {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    /* 不覆盖 Radix 的 overflow/flex/max-height，长列表仍由原 viewport 滚动。 */
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="select-content"] [data-slot="select-item"] {
+    min-width: 0;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* 首个 span 是绝对定位的 checkmark；只让最后的 ItemText 换行，保留上游 pr-7。 */
+  html[data-hermes-desktop-host="browser"] [data-slot="select-content"] [data-slot="select-item"] > span:last-child {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="select-trigger"] {
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="select-trigger"] [data-slot="select-value"] {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+    text-align: start;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="select-trigger"] > :is(i, svg) {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 900px) and (max-height: 500px) {
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_intro"] {
+    display: none !important;
+  }
+}
+
+/* v0.23.1 trigger-popover.tsx：/、@、emoji 共用 listbox，候选是直接子 button，非 role=option。
+   只改尺寸；保留 data-highlighted、onPick/键盘路径、上下定位及 drawer 自身滚动。help dialog 不受影响。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_intro"] .wordmark.fit-text {
+    --fit-min: 1rem !important;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="composer-completion-drawer"][role="listbox"] {
+    max-height: min(22rem, 40dvh, max(0px, calc(100dvh - 12rem)));
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="composer-completion-drawer"][role="listbox"] > button {
+    min-height: 44px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  /* OverlayView 顶部/底部留白不变，仅将设置卡片两侧 44px 收至 12px。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings] {
+    padding-inline: 12px;
+  }
+  /* edgeBadge 半跨卡片上沿（24px 高）；按钮从其下方起排，bar 在 grid 中真实占位。
+     不改 --titlebar-height，避免连带改变卡片顶部留白或内部页面。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-header],
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] {
+    box-sizing: border-box;
+    height: 60px;
+    min-height: 60px;
+    flex-shrink: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] {
+    min-width: 0;
+    padding: 12px 60px 4px 8px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] > div:first-child {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] > div:first-child > button {
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    height: auto;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] > div:first-child > button > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] > div:first-child > button > :is(i, svg) {
+    flex-shrink: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] > div:nth-child(2) {
+    flex: none;
+  }
+  /* 工具保留原图标，窄屏独立 32×44 热区，不能被长标题挤压。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-bar] > div:nth-child(2) > button {
+    flex: none;
+    width: 32px;
+    min-width: 32px;
+    height: 44px;
+    padding: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-header] > div:has(> [data-fnos-settings-close]) {
+    top: 12px;
+    right: 8px;
+    transform: none;
+    translate: none;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-close] {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-badge] {
+    width: max-content;
+    max-width: 100%;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-badge] > button {
+    white-space: nowrap;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-badge] > button > * {
+    flex-shrink: 0;
+  }
+  /* appearance-settings.tsx ListRow wide：只将主题行的标题/控件上下排，避免标题被挤成逐字换行。
+     SegmentedControl 保留原 grid、按钮、图标及配色；不影响 description/below 或其他设置行。 */
+  html[data-hermes-desktop-host="browser"] [id="setting-field-appearance.theme"] > div.grid > div.min-w-0 > div.flex:first-child {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  html[data-hermes-desktop-host="browser"] [id="setting-field-appearance.theme"] > div.grid > div.min-w-0 > div.flex:first-child > div.flex.shrink-0 {
+    width: 100%;
+    min-width: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [id="setting-field-appearance.theme"] > div.grid > div.min-w-0 > div.flex:first-child > div.flex.shrink-0 > div.inline-grid {
+    width: 100%;
+    min-width: 0;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  html[data-hermes-desktop-host="browser"] [id="setting-field-appearance.theme"] > div.grid > div.min-w-0 > div.flex:first-child > div.flex.shrink-0 > div.inline-grid > button {
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [id="setting-field-appearance.theme"] > div.grid > div.min-w-0 > div.flex:first-child > div.flex.shrink-0 > div.inline-grid > button > :is(svg, i) {
+    flex-shrink: 0;
+  }
+  /* 原 Radix 定位/碰撞策略不动；长导航名在菜单内完整换行，局部滚动仍由 Content 承担。 */
+  html[data-hermes-desktop-host="browser"] [data-radix-popper-content-wrapper]:has(> [data-fnos-settings-menu]) {
+    min-width: 0 !important;
+    max-width: calc(100vw - 16px);
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-menu] {
+    width: min(288px, calc(100vw - 24px));
+    min-width: 0;
+    max-width: min(calc(100vw - 16px), var(--radix-dropdown-menu-content-available-width, 100vw));
+    max-height: min(60dvh, var(--radix-dropdown-menu-content-available-height, 60dvh));
+    overscroll-behavior: contain;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-menu] > [data-slot="dropdown-menu-item"][role="menuitem"] {
+    min-width: 0;
+    min-height: 44px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-settings-menu] > [data-slot="dropdown-menu-item"][role="menuitem"] > span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
+/* v0.23.1 chat/sidebar：沿用官方 260px 侧栏、图标和主题。
+   手机顶部导航收紧到 36px，保留 titlebar 占位；原 sessions scroller / 空态与底部 profile-rail 不动。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > [data-slot="sidebar-group"] {
+    min-height: 0;
+    max-height: 50%;
+    padding-top: calc(var(--titlebar-height) + 2px);
+    padding-bottom: 4px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > [data-slot="sidebar-group"] > [data-slot="sidebar-group-content"] > [data-slot="sidebar-menu"] {
+    gap: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > [data-slot="sidebar-group"] [data-sidebar="menu-button"] {
+    box-sizing: border-box;
+    min-width: 44px;
+    height: 36px;
+    min-height: 36px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    touch-action: manipulation;
+  }
+  /* SearchField 无专用 slot：只匹配 sessions scroller 紧邻的直接子项，不按翻译文本识别。 */
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > div:has(> div > input[type="text"]):has(+ [data-sessions-mode]) {
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > div:has(> div > input[type="text"]):has(+ [data-sessions-mode]) > div > input[type="text"] {
+    height: 32px;
+    min-height: 32px;
+    padding-top: 0;
+    padding-bottom: 0;
+    touch-action: manipulation;
+  }
+  /* SidebarBlankState：min-h-0 的 grid 在极短屏仍需自行滚动，不能把新建项目画到底栏上。 */
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] > [data-slot="sidebar-content"] > div:has(> div > p + button[data-size="sm"]) {
+    overflow: auto;
+    align-items: safe center;
+    overscroll-behavior: contain;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] [data-slot="profile-rail"] > button[aria-pressed] {
+    flex: none;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] [data-slot="profile-rail"] > div:has(> button[aria-haspopup="menu"]) {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-tour="sessions-sidebar"] [data-slot="profile-rail"] > div > button[aria-haspopup="menu"] {
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    touch-action: manipulation;
+  }
+  /* 只关联侧栏配置菜单；不覆盖 Popper 的 top/left/transform 或官方颜色、焦点/选中态。 */
+  html[data-hermes-desktop-host="browser"] [data-radix-popper-content-wrapper]:has(> [data-fnos-profile-menu]) {
+    min-width: 0 !important;
+    max-width: calc(100vw - 16px);
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-profile-menu] {
+    box-sizing: border-box;
+    width: min(288px, calc(100vw - 16px));
+    min-width: 0;
+    max-width: min(calc(100vw - 16px), var(--radix-dropdown-menu-content-available-width, 100vw));
+    max-height: min(60dvh, var(--radix-dropdown-menu-content-available-height, 60dvh));
+    overscroll-behavior: contain;
+  }
+  html[data-hermes-desktop-host="browser"] [data-fnos-profile-menu] :is([role="menuitem"], [role="menuitemradio"]) {
+    min-width: 0;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    touch-action: manipulation;
+  }
+  /* 新建/导入的直接 span 与 profile 行的嵌套标签；不展开 sr-only 状态或改动勾选/头像。 */
+  html[data-hermes-desktop-host="browser"] [data-fnos-profile-menu] :is([role="menuitem"], [role="menuitemradio"]) span.truncate {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
+/* v0.23.1 composer 的听写/语音入口。保留正在录音时的停止控件。 */
+html[data-hermes-desktop-host="browser"]:not([data-fnos-voice-entries="available"]) [data-slot="composer-root"]
+  [data-slot="fan-menu-anchor"]:has(> button[aria-pressed="false"]),
+html[data-hermes-desktop-host="browser"]:not([data-fnos-voice-entries="available"]) [data-slot="composer-root"]
+  span.flex.items-center:has(> button[data-size="icon"] > svg.tabler-icon-wave-sine),
+html[data-hermes-desktop-host="browser"]:not([data-fnos-voice-entries="available"]) [data-slot="composer-root"]
+  [class~="gap-(--composer-control-gap)"] > button[data-size="icon"][aria-haspopup="menu"]:has(> .codicon-mic, > .tabler-icon-ear) {
+  display: none !important;
+}
+
+/* 上下两区分别滚动，避免恢复按钮遮住根错误页的按钮和详情。 */
+html[data-hermes-desktop-host="browser"] body:has(> [data-fnos-crash-recovery]) {
+  --fnos-crash-recovery-space: min(10rem, 40vh);
+}
+html[data-hermes-desktop-host="browser"] body:has(> [data-fnos-crash-recovery])
+  div[data-glass-opaque].fixed.inset-0[class~="z-(--z-crash)"] {
+  bottom: var(--fnos-crash-recovery-space) !important;
+  overflow: auto;
+  align-items: safe center;
+  overscroll-behavior: contain;
+}
+[data-fnos-crash-recovery] { display: none; }
+html[data-hermes-desktop-host="browser"] body > [data-fnos-crash-recovery] {
+  display: block;
+  position: fixed;
+  inset: auto 0 0;
+  z-index: var(--z-crash, 2147482999);
+  box-sizing: border-box;
+  height: var(--fnos-crash-recovery-space);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px max(16px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  border-top: 1px solid var(--border, #6b7280);
+  background: var(--ui-chat-surface-background, #181b20);
+  color: var(--foreground, #f3f4f6);
+  font: 14px/1.5 system-ui, sans-serif;
+  text-align: center;
+}
+[data-fnos-crash-recovery] p { margin: 0 0 8px; }
+[data-fnos-crash-recovery] > div {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-fnos-crash-recovery] :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 8px 14px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-fnos-crash-recovery] :is(button, a):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+[data-fnos-crash-recovery] :is(button, a):hover { text-decoration: underline; }
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"] body:has(> [data-fnos-crash-recovery]) {
+    --fnos-crash-recovery-space: min(13rem, 40vh);
+  }
+  [data-fnos-crash-recovery] :is(button, a) { width: 100%; }
+}
+
+/* ---- 修补 3：上游 v0.23.1 应用本体卸载入口，不影响技能/插件卸载 ----
+   overlay-split-layout.tsx 的稳定 data-tour。窄屏 portal 行由 patch.js 关联后标记。
+   command-palette 的 data-value 后缀是 U+0001 + 稳定 id。\1 后空格为 CSS 转义终止符。
+   不按显示文字匹配，不隐藏整个 About 分组或任意其他 menuitem。 */
+html[data-hermes-desktop-host="browser"] aside[data-tour="overlay-nav"] button[data-tour="nav-about:uninstall"],
+html[data-hermes-desktop-host="browser"] [role="dialog"] [data-slot="command"] [data-slot="command-list"]
+  [data-slot="command-item"][cmdk-item][data-value$="\1 sp-settings-page:about:uninstall"],
+html[data-hermes-desktop-host="browser"] [data-fnos-uninstall-nav] {
+  display: none !important;
+}
+
+/* ---- 修补 12：智能体「屏幕」页的「安装到主机」（上游 main 2026-12 plugins/hermes-bots/screen-install.tsx）----
+   这个按钮让网关在主机上用 sudo 跑系统包管理器装 TigerVNC + Xfce，会改动飞牛系统自带的软件包。
+   卡片没有稳定标记，按结构定位：安装命令 <code> 后紧跟的按钮（主机没有包管理器时两者都不渲染，不受影响）。
+   只留标题，命令、按钮、日志和「在主机上运行」提示都收起，换成一句说明。两套外观通用。 */
+html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
+  > .max-w-lg:has(> code.select-text.break-all + button) > :not(:first-child) {
+  display: none !important;
+}
+html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
+  > .max-w-lg:has(> code.select-text.break-all + button)::after {
+  content: "这项安装会改动飞牛系统的软件包，本应用不提供。";
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--ui-text-secondary, inherit);
+}
+
+/* ---- 修补 1：触屏布局下用户消息的「编辑 / 展开 / 恢复到此检查点」按钮 ----
+   上游 v0.23.0 user-message.tsx：触屏（browser 宿主 + hover:none / pointer:coarse）时
+   TouchUserBubble 在气泡下方常驻一行 expand/edit 按钮，UserBubbleActions 的恢复按钮常驻显示。
+   这里改成：默认隐藏，点一下气泡后（patch.js 给消息根加 data-fnos-reveal）以桌面端的方式
+   浮在气泡右下角；再点气泡或点别处收起。 */
+@media (hover: none), (pointer: coarse) {
+  /* 触屏按钮行：直接子元素带 aui_user-touch-edit / aui_user-touch-expand 的那一行 */
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"]
+    div:has(> [data-slot="aui_user-touch-edit"], > [data-slot="aui_user-touch-expand"]) {
+    display: none;
+  }
+  /* 恢复按钮所在的角落簇（带 codicon-discard），只含「停止」的簇保持常显 */
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"]
+    div.absolute:has(.codicon-discard) {
+    display: none;
+  }
+
+  /* Stop-only 也需容纳 44px 热区。:where 使下方 reveal 的右内边距仍可覆盖。 */
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"]
+    div.relative:where(:has(> div.absolute :is(.tabler-icon-player-stop-filled, [data-pixel-icon="stop-solid"])))
+    > [data-selectable-text="true"] {
+    min-height: 3.5rem;
+    padding-right: 4rem;
+  }
+
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"][data-fnos-reveal]
+    div:has(> [data-slot="aui_user-touch-edit"], > [data-slot="aui_user-touch-expand"]) {
+    display: flex;
+    position: absolute;
+    right: 0.5rem;
+    bottom: 0.5rem;
+    z-index: 10;
+    gap: 0.125rem;
+    padding: 0 0 0 0.25rem;
+    border-radius: 0.375rem;
+    background: var(--dt-user-bubble);
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"][data-fnos-reveal]
+    div.relative > [data-selectable-text="true"] {
+    min-height: 3.5rem;
+    padding-right: 7rem;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"][data-fnos-reveal]
+    div.relative:has(> div > [data-slot="aui_user-touch-expand"]) > [data-selectable-text="true"] {
+    padding-right: 10rem;
+  }
+  /* 恢复或停止角落簇与按钮行并排：簇在最右（44px + 4px 内边距），按钮行紧贴其左 */
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"][data-fnos-reveal]
+    div.relative:has(> div.absolute :is(.codicon-discard, .tabler-icon-player-stop-filled, [data-pixel-icon="stop-solid"]))
+    > div:has(> [data-slot="aui_user-touch-edit"], > [data-slot="aui_user-touch-expand"]) {
+    right: 3.5rem;
+  }
+  html[data-hermes-desktop-host="browser"] [data-slot="aui_user-message-root"][data-fnos-reveal]
+    div.absolute:has(.codicon-discard) {
+    display: flex;
+  }
+}
+
+/* v0.23.2 插件操作组会换行，不能继续挤在固定 40px 高的搜索框内。 */
+@container catalog (max-width: 960px) {
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-results] {
+    overflow-y: auto;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-results] > * {
+    flex-shrink: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-results] > div:last-child {
+    min-height: 240px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-header] > div:has(> [data-catalog-actions]) {
+    display: grid;
+    grid-template-columns: 16px auto minmax(0, 1fr) auto;
+    grid-template-rows: minmax(44px, auto) auto;
+    height: auto;
+    column-gap: 8px;
+    padding-inline: 12px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-header] input {
+    grid-column: 3;
+    grid-row: 1;
+    width: 100%;
+    min-width: 0;
+    height: 44px;
+    font-size: 16px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-header] > div > button {
+    grid-column: 4;
+    grid-row: 1;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: stretch;
+    justify-content: flex-start;
+    gap: 4px 8px;
+    padding-block: 6px;
+    border-top: 1px solid var(--ui-stroke-tertiary);
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > :is(button, span) {
+    flex: none;
+    min-width: 36px;
+    min-height: 36px;
+    max-width: 100%;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > button {
+    padding-inline: 8px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-switch {
+    min-height: 36px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-trigger {
+    margin-left: auto;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-chips {
+    order: 1;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+    overflow: visible;
+    padding-block: 0;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-row button {
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 13px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-chips button {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@container catalog (max-width: 640px) {
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, 44px);
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > button {
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > button:first-child {
+    grid-column: 1 / -1;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > span:has(.catalog-switch) {
+    grid-column: 1 / 3;
+    min-width: 0;
+    white-space: normal;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > span:has(.catalog-switch) + button {
+    grid-column: 3 / -1;
+    white-space: normal;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > :is(button, span),
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-switch,
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-row button,
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-header] > div > button {
+    min-height: 44px;
+  }
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-actions] > button,
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] .catalog-filter-trigger button,
+  html[data-hermes-desktop-host="browser"] [data-catalog="plugins"] [data-catalog-header] > div > button {
+    min-width: 44px;
+  }
+}
+
+/* 新版 Chromium 会让对话滚动区等大容器可被聚焦，新建窗口（?win=secondary）里它们先拿到焦点，默认焦点环画成整块黑色双线框 */
+:is(#root, main, [data-slot="aui_thread-viewport"], [data-slot="aui_thread-content"], [data-slot="aui_thread-root"]):is(:focus, :focus-visible) {
+  outline: none !important;
+}
+
+/* 只增大手机热区，保留多行输入的自适应高度。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"] form[data-clarify-batch] [data-clarify-batch-question] {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  html[data-hermes-desktop-host="browser"] form[data-clarify-batch] [data-clarify-batch-question] :is([data-choice], textarea) {
+    min-width: 0;
+    min-height: 44px;
+    max-width: 100%;
+  }
+  html[data-hermes-desktop-host="browser"] form[data-clarify-batch] [data-clarify-batch-question] [data-choice] {
+    white-space: normal;
+  }
+  html[data-hermes-desktop-host="browser"] form[data-clarify-batch] [data-clarify-batch-question] [data-choice] > span {
+    min-width: 0;
+  }
+  html[data-hermes-desktop-host="browser"] form[data-clarify-batch] > div:last-child:has(> button[type="submit"]) {
+    flex-wrap: wrap;
+  }
+  html[data-hermes-desktop-host="browser"] form[data-clarify-batch] > div:last-child:has(> button[type="submit"]) > button {
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ---- 修补 11：上游 main a789234 scroll-to-bottom-button.tsx「需要审批」跳转 ----
+   按钮用 scrollIntoView({ block: 'nearest' }) 把审批卡片贴到对话区底边，而输入框浮在对话区底部之上，
+   卡片的「拒绝 / 运行」正好被输入框盖住点不到。给审批卡片留出输入框高度的滚动留白，两套外观通用。 */
+html[data-hermes-desktop-host="browser"] [data-approval-stack] {
+  scroll-margin-bottom: calc(var(--composer-measured-height, 0px) + 1rem);
+}
+
+/* ---- 修补 14：窄窗口下鼠标移到内容区左边缘，会话侧栏自己滑出来 ----
+   上游 narrow-overlays.tsx 的 EdgeStrips（v0.23.6 与 main a789234 写法相同）在内容区左边缘放一条 6px 宽的
+   感应条，鼠标一进去就滑出会话侧栏，路过也会碰到。感应条只有 onMouseEnter 这一个用途，让它不接收指针即可；
+   侧栏仍由导航的「对话」、标题栏按钮和快捷键打开，两套外观通用。右边缘的感应条不动。 */
+html[data-hermes-desktop-host="browser"] [data-slot="layout-tree"] div.absolute.inset-y-0.z-30.w-1\.5.left-0:empty {
+  pointer-events: none;
+}
+
+/* ==== 新外观（portal shell，上游 main a789234）==== */
+
+/* 窄屏对话框铺满整屏。上游源码 portal-floating.css 写了 inset: 0; translate: none; transform: none，
+   但构建成品里 translate: none 被压缩掉了，Tailwind 的 -translate-x-1/2 -translate-y-1/2 仍然生效，
+   整个对话框被推到左上角屏幕外（插件详情、文件夹选择、编辑模型等所有对话框）。这里补回这一行。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:not([data-variant="media-lightbox"]) {
+    translate: none;
+  }
+  /* 模型的二级菜单（思考 / 推理强度）：父菜单几乎占满屏宽，Radix 把它放在右侧会整块出屏，改为贴右侧屏内、垂直居中。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-radix-popper-content-wrapper]:has(> [data-fnos-portal-model-submenu]) {
+    left: auto !important;
+    right: 12px !important;
+    top: 50% !important;
+    min-width: 0 !important;
+    transform: translateY(-50%) !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-portal-model-submenu] {
+    max-width: calc(100vw - 24px) !important;
+    max-height: calc(100dvh - 24px) !important;
+  }
+  /* 其余二级菜单（项目 / 对话操作里的「外观」「移动到项目」等）：父菜单已占掉大半屏宽，Radix 两侧都放不下时仍贴在父菜单外侧，
+     半截落在屏幕外。Radix 在外层写了该侧的可用宽度，按「菜单宽度 - 可用宽度」把它水平推回屏内，纵向位置不动；放得下时位移为 0。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-radix-popper-content-wrapper]:has(> [data-slot="dropdown-menu-sub-content"][data-side="right"]:not([data-fnos-portal-model-submenu])) {
+    translate: min(0px, calc(var(--radix-popper-available-width, 100vw) - 100%)) 0px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-radix-popper-content-wrapper]:has(> [data-slot="dropdown-menu-sub-content"][data-side="left"]:not([data-fnos-portal-model-submenu])) {
+    translate: max(0px, calc(100% - var(--radix-popper-available-width, 100vw))) 0px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-sub-content"]:not([data-fnos-portal-model-submenu]) {
+    max-width: calc(100vw - 16px) !important;
+  }
+
+  /* 全屏对话框右上角的关闭按钮：插件详情顶部是整幅头图，深色叉号压在图上看不清，垫一块半透明底。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:not([data-variant="media-lightbox"]) > [data-slot="dialog-close-button"] {
+    border-radius: 999px !important;
+    background: color-mix(in srgb, var(--ui-chat-bubble-background, #fff) 78%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  /* 插件 / 技能详情的上一页、下一页：上游把它们绝对定位在对话框左右两侧的垂直中点，全屏后正好压在正文上。
+     挪到右上角、关闭按钮左边排成一行（关闭按钮在 right 10px / top 10px，44px 见方）。按图标识别，不按文字。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > button[data-slot="button"]:has(> svg:is([data-pixel-icon="chevron-left"], [data-pixel-icon="chevron-right"])) {
+    top: calc(10px + var(--portal-safe-top, 0px)) !important;
+    bottom: auto !important;
+    left: auto !important;
+    z-index: 20;
+    translate: none !important;
+    transform: none !important;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ui-chat-bubble-background, #fff) 78%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > button[data-slot="button"]:has(> svg[data-pixel-icon="chevron-left"]) {
+    right: 110px !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > button[data-slot="button"]:has(> svg[data-pixel-icon="chevron-right"]) {
+    right: 60px !important;
+  }
+  /* 没有头图的详情（技能）：标题行直接顶到最上面，右侧的「安装」和这排按钮叠在一起。
+     内容让出顶部一行给按钮；有头图时第一个子元素是 img，不命中，按钮照旧压在图上。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] > div[class~="p-0"]:first-child > div:first-child > header:first-child {
+    margin-top: 58px !important;
+  }
+
+  /* 文件夹选择框（更改工作目录 / 添加文件夹）：上游按桌面排，目录行 28px 高、12px 字，路径段只有 20px 高。
+     窄屏上目录行放到 44px、15px 字，路径段留 36px 点按区；列表撑满剩余高度，底部按钮贴底。
+     按结构识别：带 folder-plus 图标按钮（新建文件夹）的对话框。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"]) > div:first-child {
+    flex: 1 1 auto;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"])
+    button:has(> svg[data-pixel-icon="folder"]:first-child) {
+    min-height: 44px;
+    gap: 10px;
+    padding-inline: 10px;
+    font-size: 15px;
+    line-height: 20px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"])
+    button:has(> svg[data-pixel-icon="folder"]:first-child) > svg {
+    width: 18px;
+    height: 18px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"]:has([data-slot="button"] > svg[data-pixel-icon="folder-plus"])
+    > div > div > div:first-child > button:not([data-slot]) {
+    min-height: 36px;
+    padding: 0 8px;
+    font-size: 14px;
+  }
+
+  /* 智能体页、例行任务页：上游把「显示侧边栏」按钮悬浮在左上角（overlay-nav-toggle，44px 见方），
+     正好盖在页面大标题的第一个字上，按钮几乎看不见。标题让出按钮的宽度，按钮下移到和标题同一条中线。
+     连接、资源库、插件页的按钮在标签行里（page-nav-toggle），不命中。
+     设置各页标题上方另有一行「设置 /」返回链接，按钮落在那一行，标题不用让位。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-header:not(.portal-page-breadcrumb ~ .portal-page-header) > .portal-page-header-title > h1 {
+    padding-inline-start: 44px;
+  }
+  /* 智能体详情页顶部是「智能体 /」返回链接，同样被这个按钮盖住、点不到，整条右移到按钮之后。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-breadcrumb {
+    margin-inline-start: 32px;
+  }
+  /* 上游 1.0.3 起，设置各页左上角在这个按钮右边并排一个返回箭头（overlay-back，同样大小，间隔 6px），
+     「设置 /」返回链接再让出一个按钮加间隔的宽度。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-back"]) .portal-page-breadcrumb {
+    margin-inline-start: calc(38px + var(--portal-row-chrome, 44px));
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div:has(> [data-slot="overlay-nav-toggle"]) {
+    top: calc(var(--portal-space-tight, 8px) + 8px);
+  }
+  /* 设置菜单里「系统」展开的状态面板固定宽 21.5rem，贴着左侧图标栏弹出，手机上右边超出屏幕。
+     弹出层算可用宽度时没扣掉上游另加的左外边距（--portal-rail-popover-offset），这里一并扣掉，
+     做法和上游给通知弹层用的一致。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="portal-system-status-popover"] {
+    max-width: calc(var(--radix-popover-content-available-width, 100vw) - var(--portal-rail-popover-offset, 1.5rem) - 0.5rem);
+  }
+  /* 设置页的内容是几层网格，子项默认不能比自己的内容窄：键盘快捷键列表里只要有一条长标签，
+     整页就被撑宽，出现横向滚动、右边的按键被切掉。允许子项收窄，长标签按上游已有的省略号截断。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :is(.global-settings-overview, .global-settings-section, .global-settings-disclosure-body) > * {
+    min-width: 0;
+  }
+  /* 「编辑模型…」对话框：新外观小屏下上游把对话框铺满整个窗口，前面给经典外观定的 360px 宽度
+     会把它卡成贴在左边的一条。这里放回满宽，内容区撑满窗口高度：模型列表占掉剩余空间并自己滚动，
+     「添加提供方…」留在底部。标题行留出右上角关闭按钮的位置，搜索行从按钮下方开始，不再被压住。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] {
+    width: 100% !important;
+    max-width: none !important;
+    outline: none !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] > div:first-child {
+    flex: 1 1 auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-header"] {
+    box-sizing: border-box;
+    min-height: 56px;
+    justify-content: center;
+    padding: 6px 60px 6px 16px !important;
+    text-align: start;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-close-button"] {
+    top: calc(6px + var(--portal-safe-top, 0px)) !important;
+    width: 44px !important;
+    height: 44px !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div + div {
+    max-height: none !important;
+  }
+  /* 搜索框自己的焦点框画在带边框的搜索行里面，成了框中框。改成聚焦时整行描边。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] input[data-fnos-dialog-search] {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-fnos-model-dialog] [data-slot="dialog-header"] + div:focus-within {
+    border-color: var(--portal-focus-ring-color, var(--ring, currentColor));
+  }
+}
+
+/* 模型行行尾的箭头：上游对菜单行里的 svg 设了 pointer-events: none，触屏上点它等于选中模型并关闭菜单，
+   进不了二级菜单。放开点按并留出 44px 热区，由 patch.js 用方向键路径打开二级菜单。 */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] :is([data-fnos-portal-model-menu], [data-fnos-portal-model-submenu])
+    [data-slot="dropdown-menu-sub-trigger"][role="menuitem"] > svg[data-pixel-icon="chevron-right"]:last-child {
+    box-sizing: content-box;
+    flex: none;
+    padding: 14px;
+    margin: -14px -10px -14px -4px;
+    pointer-events: auto;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  /* 代码块右上角的「复制代码」按钮只在鼠标悬停时显示（opacity-0 + group-hover），触屏上看不见也点不中。
+     触屏下常显，并把 20px 的按钮热区扩到 44px。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="code-card"] > button[data-slot="tooltip-trigger"] {
+    opacity: 0.8;
+    background: var(--ui-bg-editor, transparent);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="code-card"] > button[data-slot="tooltip-trigger"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+  /* 工具输出块（tool/fallback.tsx）展开后右上角的「复制输出」按钮静止时透明度只有 5%，靠鼠标悬停才显出来，
+     触屏上看不见。触屏下常显并把热区扩到 44px；终端命令行右端的退出码往左让开，不被按钮压住。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row] > div > button[data-slot="tooltip-trigger"] {
+    opacity: 0.8;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row] > div > button[data-slot="tooltip-trigger"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row] > div > button[data-slot="tooltip-trigger"] + .font-mono {
+    padding-right: 36px;
+  }
+  /* 工具行行尾的「关闭」按钮收起时透明度为 0，上游的触屏规则却仍给它 44px 的点按区，
+     手指点到行尾空白处会把这一行关掉。触屏下收起时不显示也不接收点按，展开后照上游显示。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="tool-block"][data-tool-row]:not([data-tool-open]) > div > div > [data-slot="disclosure-row-toggle"] + span > button[data-slot="button"] {
+    visibility: hidden;
+  }
+
+  /* ---- 上游触屏规则没覆盖到的小点按区。上游把侧栏行、菜单项、页面按钮放到了 44px（--portal-touch-target），
+     下面这些还停在桌面尺寸。能不动外观的只扩热区（透明伪元素或内边距配等量负外边距），行类直接加高。 ---- */
+
+  /* 图标栏底部的「通知」「设置」两行 32px 高，中间隔着「登录」。上下各扩 6px。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-rail-foot .portal-nav-row::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+  /* 侧栏底部用量统计卡片的三个文字按钮只有一行字高（20px）。「详情」往上扩，两个回答往下扩，互不重叠。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar :is(.portal-usage-offer-link, .portal-usage-offer-action) {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar :is(.portal-usage-offer-link, .portal-usage-offer-action)::after {
+    content: "";
+    position: absolute;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar .portal-usage-offer-link::after {
+    inset: -18px -8px -6px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-sidebar .portal-usage-offer-action::after {
+    inset: -6px -6px -18px;
+  }
+  /* 设置菜单（图标栏「设置」弹出）每行 32px。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-settings-menu-item {
+    height: var(--portal-touch-target, 44px);
+  }
+  /* 设置菜单 →「系统」面板里的各行 32px。面板自己有最大高度和滚动。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="portal-system-status-popover"] [data-slot="sidebar-status"] > div > button {
+    min-height: var(--portal-touch-target, 44px);
+  }
+  /* 搜索框（components/ui/search-field.tsx）：输入框本身只有 20px / 28px 高，外框的内边距和放大镜图标点了不聚焦。
+     输入框加高到 44px，用负外边距抵掉多出来的高度，外框大小不变；带框的那种再向左盖住图标和内边距。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"] > input {
+    min-height: 44px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="underline"] > input {
+    margin-block: -8px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="box"] > input {
+    margin-block: -12px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="box"] > svg:first-child + input {
+    margin-left: -38px;
+    padding-left: 38px;
+  }
+  /* 输入内容后出现的「清除搜索」按钮 44px 高，会把搜索框从 36px 撑到 46px、下面的内容跟着跳。
+     按钮大小不变，用负外边距不让它撑高外框。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="box"] > button {
+    margin-block: -6px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="search-field"][data-variant="underline"] > button {
+    margin-block: -8px;
+  }
+  /* 连接页搜索框（connectors/redesign/connections.css 的 .conn-search，不是通用搜索组件）：输入框只有
+     34px 高，点左边放大镜也不聚焦。输入框加到 44px、向左盖住图标；外框尺寸不变。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .conn-search > input {
+    height: 44px;
+    margin-block: -5px;
+    margin-left: -38px;
+    padding-left: 38px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .conn-search-clear {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .conn-search-clear::after {
+    content: "";
+    position: absolute;
+    inset: 0 -12px;
+  }
+  /* 菜单顶部的搜索行（模型菜单等）：输入框只有 16px 高。行的上下内边距并进输入框，整行 44px 都能点中。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-search"] {
+    padding-block: 0;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-search"] > input {
+    height: 44px;
+  }
+  /* 模型行里的收藏星标 16px 见方，点偏就成了选中模型。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-sub-trigger"] button[data-slot="tooltip-trigger"] {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dropdown-menu-sub-trigger"] button[data-slot="tooltip-trigger"]::after {
+    content: "";
+    position: absolute;
+    inset: -14px -8px;
+  }
+  /* 「编辑模型…」对话框里可折叠的提供方标题行：按钮 32px，所在行 40px（上面经典规则定的）。
+     按钮本身不加高，免得把列表撑长；热区铺满整行。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.group\/label {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.group\/label::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+  }
+  /* 日志面板右上角的「复制」（components/chat/log-tail.tsx）只有 20px 宽。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .group\/logs > .absolute > button[data-slot="tooltip-trigger"] {
+    min-width: 44px;
+    justify-content: center;
+  }
+  /* 颜色选择（components/ui/color-swatches.tsx，对话 / 项目的「外观」）：圆点 20px、两行只隔 6px。
+     行距拉开，圆点大小不变、热区扩到 36x44；下面的「无颜色」加高。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6:has(> button.size-5.rounded-full) {
+    row-gap: 24px;
+    padding-block: 12px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6 > button.size-5.rounded-full {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6 > button.size-5.rounded-full::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.grid.grid-cols-6:has(> button.size-5.rounded-full) + button {
+    min-height: 44px;
+    margin-top: 0;
+  }
+  /* 「新建项目」对话框里的示例标签 23px 高。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.rounded-full.border.px-2.py-0\.5 {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="dialog-content"] button.rounded-full.border.px-2.py-0\.5::after {
+    content: "";
+    position: absolute;
+    inset: -7px -2px;
+  }
+  /* 资源库列表的标题链接只有一行字高。它自己带 overflow: hidden，伪元素会被裁掉，改用内边距。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .library-row-open {
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+  /* 页面顶部的返回链接（「设置 /」「智能体 /」）只有两个字宽。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-page-breadcrumb-link {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .portal-page-breadcrumb-link::after {
+    content: "";
+    position: absolute;
+    inset: 0 -8px;
+  }
+  /* 页面工具条里只有图标的按钮（从 Git 安装、筛选条件）36px 宽。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="page-sticky-bar"] button:is([data-slot="button"], [data-slot="popover-trigger"]) {
+    min-width: 44px;
+  }
+  /* 面板标签条（components/ui/pane-tab.tsx，文件预览的文件名标签）：上游把标签设成 44px，
+     条本身却固定 28px、纵向裁切，只剩上面 28px 能点，选中标签的下划线也被裁掉。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] .group\/pane-header.h-7 {
+    height: var(--portal-touch-target, 44px);
+  }
+  /* 文件预览右上角的「编辑」是 10px 的小字，所在工具行 28px 且外层裁切。工具行加到 44px，热区铺满行高。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] div.h-7.justify-end:has(> div > button[data-slot="tooltip-trigger"].font-bold.underline-offset-4) {
+    height: var(--portal-touch-target, 44px);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] button[data-slot="tooltip-trigger"].font-bold.underline-offset-4.text-\[0\.625rem\] {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] button[data-slot="tooltip-trigger"].font-bold.underline-offset-4.text-\[0\.625rem\]::after {
+    content: "";
+    position: absolute;
+    inset: -14px -8px -15px;
+  }
+  /* 侧边面板（新建例行任务等）右上角的关闭按钮 24x29。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="sheet-content"] > button.absolute.top-3.right-3::after {
+    content: "";
+    position: absolute;
+    inset: -8px -10px;
+  }
+  /* 面板标题栏里的「隐藏」按钮 20px 见方。 */
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="zone-minimize"] {
+    position: relative;
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-slot="zone-minimize"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
+}
+
+/* 新外观空会话的输入框（上游 v1.0.0 app/chat/stage.css）：舞台高于 34rem 时上游把输入框连同问候语
+   垂直居中，手机上输入框就悬在屏幕中间，离拇指远，键盘一弹还要跳一下。窄屏改回普通会话的贴底停靠，
+   水平居中、上下留白和顶部渐隐都按上游非空会话的写法还原；问候语仍在输入框正上方。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-chat-landing="true"] [data-slot="composer-dock"][data-redesigned-composer]:not([data-popped-out]) {
+    top: auto;
+    bottom: 0;
+    translate: -50% 0;
+    padding-top: var(--portal-composer-dock-fade);
+    padding-bottom: var(--portal-composer-dock-floor);
+  }
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-chat-landing="true"] [data-slot="composer-dock"][data-redesigned-composer]:not([data-popped-out])::before {
+    content: "";
+  }
+}
+
+/* 新外观输入卡片的排版（上游 v1.0.0 / main 2026-12 app/redesign/portal-composer.css）：卡片窄于 380px 时
+   上游才让输入框独占一行、按钮另起一行，这个阈值是按 36px 的桌面按钮定的。触屏上按钮是 44px，
+   大屏手机的卡片有四百来宽，仍和「+」、模型名、语音挤在一行，输入框只剩几个字宽。
+   手机窄屏一律按上游的窄卡片写法叠放；听写和语音通话时上游另有排版，照旧排除。 */
+@media (max-width: 639.98px) {
+  html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-body:not([data-dictating], [data-voice-active]) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'q q q'
+      'chips chips chips'
+      'field field field'
+      'add . tools';
+    column-gap: 2px;
+    row-gap: 2px;
+  }
+}
+
+/* ---- 修补 15：新外观触屏回复中有内容时，停止按钮由 patch.js 标记为发送，外观照上游发送按钮（品牌色圆钮、向上箭头）。 ---- */
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send] {
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+}
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send]:hover:not(:disabled) {
+  background: var(--portal-surface-brand-hover);
+}
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send] > svg {
+  display: none;
+}
+html[data-hermes-desktop-host="browser"][data-shell="portal"] [data-portal-composer] .portal-composer-stop[data-fnos-composer-send]::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* 两套外观通用的触屏修补：
+   1. 设置里的自由输入下拉（settings/combobox-input.tsx：对话字体、终端字体、语音与模型名等）。
+   右侧的展开箭头只有 16px 宽，手指很难点中。触屏下把热区向左扩到 44px，图标位置不变；
+   点箭头不弹键盘的部分在 patch.js。 */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host="browser"] input[role="combobox"][aria-autocomplete="list"] + button {
+    right: 0;
+    width: 44px;
+    justify-content: flex-end;
+    padding-right: 6px;
+    touch-action: manipulation;
+  }
+  /* 2. 所有带列表的选择弹层（components/ui/command.tsx 的 CommandList：切换语言、对话字体、连接分类筛选、
+     设置里的可搜索下拉、命令面板等）。上游为了防止「列表在停着的鼠标下面打开时误选」，在收到 mousemove / wheel
+     之前给列表加 pointer-events: none（keyboard-first.ts 的 usePointerQuiet）。触屏没有停着的鼠标，
+     结果是每次打开后第一下点选项没反应，列表也滑不动。触屏下让列表一直可点可滑。 */
+  html[data-hermes-desktop-host="browser"] [data-slot="command-list"] {
+    pointer-events: auto;
+  }
+}

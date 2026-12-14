@@ -8,9 +8,9 @@ on:
         required: false
         type: string
       version:
-        description: '应用版本：内核版本-序号，可带 -B 或 -C；默认填写当前版本'
+        description: '应用版本：x.y.z，也可附加序号；默认填写当前版本'
         required: false
-        default: '0.23.6-14'
+        default: '1.0.3'
         type: string
 
 permissions:
@@ -72,8 +72,8 @@ jobs:
               raise SystemExit('Invalid config/bootstrap/hermes-version.env')
           prefix = core['HERMES_VERSION'][1:]
           version = os.environ.get('REQUESTED_VERSION', '').strip() or manifest['version']
-          if not re.fullmatch(re.escape(prefix) + r'-[0-9]*[1-9][0-9]*(?:-[BC])?', version):
-              raise SystemExit(f'Application version must be {prefix}-<serial> with an optional -B or -C suffix, got {version}')
+          if not re.fullmatch(re.escape(prefix) + r'(?:-[0-9]*[1-9][0-9]*(?:-[BC])?)?', version):
+              raise SystemExit(f'Application version must be {prefix} or {prefix}-<serial> with an optional -B or -C suffix, got {version}')
           if app.get('APP_VERSION') != manifest['version']:
               raise SystemExit('manifest and app-version.env disagree')
           tag = 'v' + version
@@ -85,7 +85,7 @@ jobs:
           PY
       - uses: actions/setup-node@v7.1.0
         with:
-          node-version: '26.12.1'
+          node-version-file: .node-version
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.14'

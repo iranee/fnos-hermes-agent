@@ -32,6 +32,56 @@ function optional(value) {
   try { return lstatSync(value); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
 
+export function packageInstallDecision(runtime, bundledVersion) {
+  function parse(value) {
+    const match = typeof value === "string" && /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
+    if (!match) throw new Error("内核版本号无法识别");
+    return { release: match.slice(1, 4).map(BigInt), pre: match[4]?.split(".") || [] };
+  }
+  const target = parse(bundledVersion);
+  let currentVersion = null;
+  try {
+    const selected = runtime.resolve({ sourceOnly: true, fallback: false });
+    const published = optional(path.join(runtime.runtimeDir, "packaged-kernels", "active.json"));
+    if (runtime.missing(selected) && !published) return { action: "install", currentVersion, reason: `本机没有内核，安装随包 ${bundledVersion}` };
+    const stamp = path.join(selected.root, "install-stamp.json");
+    regular(stamp);
+    const saved = JSON.parse(readFileSync(stamp, "utf8"));
+    currentVersion = saved.displayVersion || saved.baseVersion;
+    const current = parse(currentVersion);
+    let order = 0;
+    for (let i = 0; i < 3 && !order; i++) order = current.release[i] < target.release[i] ? -1 : current.release[i] > target.release[i] ? 1 : 0;
+    if (!order && Boolean(current.pre.length) !== Boolean(target.pre.length)) order = current.pre.length ? -1 : 1;
+    for (let i = 0; !order && i < Math.max(current.pre.length, target.pre.length); i++) {
+      const a = current.pre[i], b = target.pre[i];
+      if (a === b) continue;
+      if (a === undefined || b === undefined) order = a === undefined ? -1 : 1;
+      else {
+        const an = /^\d+$/.test(a), bn = /^\d+$/.test(b);
+        order = an && bn ? (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0)
+          : an !== bn ? (an ? -1 : 1) : a < b ? -1 : 1;
+      }
+    }
+    if (!order && selected.kind === "package" && path.dirname(path.dirname(selected.root)) === path.join(runtime.runtimeDir, "packaged-kernels") &&
+        !published) {
+      let installed = false;
+      try {
+        const receipt = path.join(runtime.runtimeDir, "venv", ".fnos-runtime.json");
+        regular(receipt);
+        const value = JSON.parse(readFileSync(receipt, "utf8"));
+        installed = value.owner === "fnos-hermes-install-runtime-v1" && value.source === selected.root && value.commit === saved.commit;
+      } catch {}
+      if (!installed) return { action: "install", currentVersion, reason: `随包 ${bundledVersion} 的运行环境尚未安装完成，继续安装` };
+    }
+    const action = order < 0 ? "install" : "keep";
+    return { action, currentVersion, reason: action === "install"
+      ? `本地内核 ${currentVersion} 低于随包 ${bundledVersion}，安装随包内核`
+      : `本地内核 ${currentVersion} 不低于随包 ${bundledVersion}，保留本地内核` };
+  } catch (error) {
+    return { action: "keep", currentVersion, reason: `警告：${error.message}；无法比较版本，保留本地内核，不自动降级` };
+  }
+}
+
 export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, varDir, env = process.env }) {
   appDir = absolute(appDir, "APP_DIR");
   dataDir = absolute(dataDir, "DATA_DIR");
@@ -127,13 +177,16 @@ export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, var
       return selected.kind === "package" && !runnable(selected.root);
     } catch { return false; }
   }
-  function resolve({ sourceOnly = false } = {}) {
+  function resolve({ sourceOnly = false, fallback = true } = {}) {
     if (optional(dataDir)) directory(dataDir);
     if (optional(runtimeRoot)) directory(runtimeRoot); // Missing runtime is recoverable; a linked root is not.
     const parent = optional(kernels);
     if (parent && !parent.isDirectory()) throw new Error("Kernel storage is not a real directory");
     const active = parent && optional(activeFile);
-    if (!active) return packaged();
+    if (!active) {
+      if (!fallback && optional(path.join(runtimeRoot, "packaged-kernels", "active.json"))) return packageAt(registered());
+      return packaged();
+    }
     if (!active.isFile()) throw new Error("Kernel selection is not a regular file");
     let state;
     try { state = JSON.parse(readFileSync(activeFile, "utf8")); }
@@ -143,7 +196,7 @@ export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, var
     }
     if (typeof state.id !== "string" || !GENERATION.test(state.id)) throw new Error("Invalid kernel generation identifier");
     const root = path.join(kernels, state.id, "src");
-    if (deletedSource(root, true)) return packaged(root);
+    if (fallback && deletedSource(root, true)) return packaged(root);
     return generation(state.id, { sourceOnly });
   }
   const snapshots = new WeakMap();

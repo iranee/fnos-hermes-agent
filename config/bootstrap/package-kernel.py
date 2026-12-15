@@ -708,24 +708,80 @@ def publish(data, source):
     if (source != data / 'packaged-kernels' / saved['commit'] / 'src'
             or read_json(source.parent / 'kernel.json') != descriptor(source, saved)):
         raise RuntimeError('Cannot select source outside its persistent generation')
-    kernels = data / '.hermes-src'
-    if os.path.lexists(kernels):
-        plain_dir(kernels)
-        if os.path.lexists(kernels / 'active.json'):
-            readonly_git(data)
-            return
     package_stamp(source, saved)
     with tempfile.TemporaryDirectory(prefix='fnos-package-health-') as sandbox:
         if not reusable(source, data / 'venv', saved['commit'], saved['tag'], Path(sandbox)):
             raise RuntimeError('Persistent runtime did not pass final acceptance')
+    kernels = data / '.hermes-src'
+    no_links(kernels)
+    kernels.mkdir(exist_ok=True)
+    plain_dir(kernels)
+    lock = kernels / '.selection-publish.lock'
+    lock.mkdir()
     active = source.parent.parent / 'active.json'
-    chosen = descriptor(source, saved)
-    if os.path.lexists(active):
-        if read_json(active) == chosen:
-            return
-        package_source(data)
-    no_links(active)
-    atomic_json(active, chosen)
+    git_active = kernels / 'active.json'
+    snapshots = []
+    journal = data / '.hermes-runtime-install.lock/selection.json'
+    try:
+        for pointer in (active, git_active):
+            no_links(pointer)
+            backup = None
+            if os.path.lexists(pointer):
+                if not pointer.is_file():
+                    raise RuntimeError(f'Kernel selection is not a regular file: {pointer}')
+                fd, name = tempfile.mkstemp(prefix='.previous-', suffix='.json', dir=pointer.parent)
+                backup = Path(name)
+                with os.fdopen(fd, 'wb') as out:
+                    out.write(pointer.read_bytes())
+                    out.flush()
+                    os.fsync(out.fileno())
+            snapshots.append({'pointer': str(pointer), 'backup': str(backup) if backup else None})
+        if (journal.parent / 'transaction').is_file():
+            atomic_json(journal, snapshots)
+        try:
+            atomic_json(active, descriptor(source, saved))
+            if snapshots[1]['backup'] is not None:
+                git_active.unlink()
+        except Exception:
+            restore_selection(data, snapshots)
+            raise
+    finally:
+        lock.rmdir()
+
+
+def restore_selection(data, snapshots):
+    expected = [data / store / 'active.json' for store in ('packaged-kernels', '.hermes-src')]
+    if not isinstance(snapshots, list) or len(snapshots) != len(expected):
+        raise RuntimeError('Invalid previous kernel selections')
+    for item, pointer in zip(snapshots, expected):
+        if item['pointer'] != str(pointer):
+            raise RuntimeError('Previous kernel selection path mismatch')
+        no_links(pointer)
+        backup = Path(item['backup']) if item['backup'] else None
+        if backup:
+            no_links(backup)
+            if backup.parent != pointer.parent or not backup.name.startswith('.previous-') or not backup.is_file():
+                raise RuntimeError('Invalid previous kernel selection backup')
+    for item, pointer in zip(snapshots, expected):
+        if item['backup']:
+            fd, name = tempfile.mkstemp(prefix='.rollback-', dir=pointer.parent)
+            try:
+                with os.fdopen(fd, 'wb') as out:
+                    out.write(Path(item['backup']).read_bytes())
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(name, pointer)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+        elif os.path.lexists(pointer):
+            pointer.unlink()
+
+
+def rollback_selection(data):
+    journal = data / '.hermes-runtime-install.lock/selection.json'
+    if os.path.lexists(journal):
+        restore_selection(data, read_json(journal))
 
 
 if __name__ == '__main__':
@@ -739,6 +795,7 @@ if __name__ == '__main__':
         elif mode == 'record': record(*map(Path, args[:3]), args[3], args[4], args[5] == 'reverify')
         elif mode == 'reuse': print(readonly_selection(Path(args[0]), Path(args[1]).resolve(strict=True)))
         elif mode == 'publish': publish(Path(args[0]), Path(args[1]))
+        elif mode == 'rollback-selection': rollback_selection(Path(args[0]))
         else: raise RuntimeError(f'Unknown helper mode: {mode}')
     except Exception as error:
         print(f'package-kernel [{mode}]: {error}', file=sys.stderr)

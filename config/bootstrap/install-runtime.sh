@@ -85,10 +85,6 @@ install_runtime() (
     VENV_DIR="$DATA_DIR/venv"
     VENV_PY="$VENV_DIR/bin/python3"
     [[ "$UV" == "$DATA_DIR/bin/uv" ]] && _runtime_no_links "$UV" || { log_msg '[uv] ERROR: private uv must live in runtime/bin'; exit 1; }
-    if [[ -e "$DATA_DIR/.hermes-src/active.json" || -L "$DATA_DIR/.hermes-src/active.json" ]]; then
-        reuse_runtime || exit 1
-        exit 0
-    fi
     PAYLOAD="$APP_DIR/hermes-kernel"
     if [[ ! -d "$PAYLOAD" || -L "$PAYLOAD" || ! -f "$PAYLOAD/hermes-src.tar.gz" || -L "$PAYLOAD/hermes-src.tar.gz" ||
           ! -f "$PAYLOAD/archive.json" || -L "$PAYLOAD/archive.json" ]]; then
@@ -513,12 +509,23 @@ ensure_node() (
 )
 
 
-# Reuse probes run only the newly deployed private validator, never old hooks or repair commands.
-reuse_runtime() (
-    local physical_var
+package_kernel_action() (
+    local physical_var arch lib
     physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
-    env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" reuse "$physical_var/runtime" "$APP_DIR" || exit 1
-    log_msg '[core] Read-only persistent kernel acceptance passed; no uv/pip/git update'
+    case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; esac
+    lib="$APP_DIR/lib/$arch"
+    if [[ -f "$lib/libatomic.so.1" && ! -L "$lib/libatomic.so.1" ]]; then
+        export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    "$physical_var/runtime/node/bin/node" --input-type=module - "$APP_DIR" "$physical_var" "$HERMES_VERSION" <<'JS'
+import { pathToFileURL } from 'node:url';
+const [appDir, varDir, version] = process.argv.slice(2);
+const { createKernelRuntime, packageInstallDecision } = await import(pathToFileURL(appDir + '/server/kernel-runtime.js'));
+const runtime = createKernelRuntime({ appDir, varDir, dataDir: varDir + '/hermes', runtimeDir: varDir + '/runtime' });
+const decision = packageInstallDecision(runtime, version);
+console.error('[core] ' + decision.reason);
+console.log(decision.action);
+JS
 )
 
 publish_package_selection() (
@@ -543,6 +550,13 @@ finish_deferred_runtime() (
         [[ "$previous" == "$DATA_DIR"/.hermes-venv-previous-* ]] || exit 1
         _runtime_no_links "$previous" && [[ -d "$previous" ]] || exit 1
     fi
+    if [[ "$rc" != 0 && -f "$lock/selection.json" ]]; then
+        if ! env -i PATH=/usr/bin:/bin "$VENV_DIR/bin/python3" -I -B -S \
+            "$APP_DIR/config/bootstrap/package-kernel.py" rollback-selection "$DATA_DIR"; then
+            log_msg "[venv] ERROR: kernel selection rollback failed; both runtimes and recovery journal retained at $lock"
+            exit 1
+        fi
+    fi
     if [[ "$rc" != 0 && "$attempt" == 1 ]]; then
         if [[ -e "$VENV_DIR" || -L "$VENV_DIR" ]]; then
             failed=$(mktemp -d "$DATA_DIR/.hermes-venv-failed-XXXXXXXX") || exit 1
@@ -555,6 +569,7 @@ finish_deferred_runtime() (
             log_msg '[venv] Callback rollback restored the previous venv unchanged'
         fi
     fi
+    if [[ -f "$lock/selection.json" ]]; then unlink -- "$lock/selection.json" || exit 1; fi
     unlink -- "$lock/transaction" || exit 1
     rmdir -- "$lock" || exit 1
 )

@@ -1,0 +1,10 @@
+#fnos-completion-volume{container-type:inline-size;color:var(--ui-text-primary,inherit)}
+#fnos-completion-volume .fnos-volume-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,280px);align-items:center;gap:12px;padding:12px 0}
+#fnos-completion-volume label{font-size:var(--conversation-text-font-size,14px);font-weight:500}
+#fnos-completion-volume p{margin:4px 0 0;min-height:3em;font-size:var(--conversation-caption-font-size,12px);line-height:1.5;color:var(--ui-text-tertiary,inherit)}
+#fnos-completion-volume .fnos-volume-controls{display:grid;grid-template-columns:minmax(0,1fr) 4ch;align-items:center;gap:12px;min-width:0}
+#fnos-completion-volume input{width:100%;min-width:0;height:44px;margin:0;padding:0;cursor:pointer;accent-color:var(--ui-text-primary,currentColor)}
+#fnos-completion-volume input:focus-visible{outline:2px solid var(--ui-text-primary,currentColor);outline-offset:3px;border-radius:4px}
+#fnos-completion-volume input:disabled{cursor:not-allowed;opacity:.5}
+#fnos-completion-volume output{text-align:right;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+@container(max-width:36rem){#fnos-completion-volume .fnos-volume-grid{grid-template-columns:minmax(0,1fr);gap:0}}

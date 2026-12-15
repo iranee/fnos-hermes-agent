@@ -381,11 +381,19 @@ trap callback_exit EXIT
 case "$FNOS_PACKAGE_MODE" in full|upgrade) ;; *) toast_err '无效应用包型'; exit 1 ;; esac
 HOOK_STAGE=ensure-node
 ensure_node
-FNOS_KEEP_KERNEL=0
-if [[ "$FNOS_PACKAGE_MODE" == upgrade || -e "$DATA_DIR/.hermes-src/active.json" || -L "$DATA_DIR/.hermes-src/active.json" ]]; then
+FNOS_KEEP_KERNEL=1
+if [[ "$FNOS_PACKAGE_MODE" == full ]]; then
+    HOOK_STAGE=compare-kernel-version
+    KERNEL_ACTION=$(package_kernel_action)
+    case "$KERNEL_ACTION" in
+        install) FNOS_KEEP_KERNEL=0 ;;
+        keep) ;;
+        *) toast_err '内核版本比较没有返回有效结果'; exit 1 ;;
+    esac
+fi
+if [[ "$FNOS_KEEP_KERNEL" == 1 ]]; then
     HOOK_STAGE=reuse-runtime
-    FNOS_KEEP_KERNEL=1
-    log_msg '宽松复用：不执行源码、记录、解释器、模块、CLI 或 Node/npm 版本健康校验；不重建或同步旧运行时。'
+    log_msg '保留本地内核，不重建或同步旧运行时。'
     for retained in "$DATA_DIR/packaged-kernels" "$DATA_DIR/.hermes-src" "$VENV_DIR/bin/python3" "$DATA_DIR/node/bin/node"; do
         if [[ -e "$retained" ]]; then
             log_msg "保留路径存在：$retained"

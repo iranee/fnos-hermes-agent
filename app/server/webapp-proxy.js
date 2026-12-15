@@ -16,6 +16,8 @@ const PATCH_ROUTE = "/__fnos/";
 const PATCH_FILES = {
   "patch.js": "text/javascript; charset=utf-8",
   "patch.css": "text/css; charset=utf-8",
+  "completion-volume.js": "text/javascript; charset=utf-8",
+  "completion-volume.css": "text/css; charset=utf-8",
   "360x.js": "text/javascript; charset=utf-8", // 360x
 };
 const MAX_PATCHED_HTML_BYTES = 2 * 1024 * 1024;
@@ -87,8 +89,10 @@ function patchableHtml(incoming, method) {
 // 补丁脚本插在页面首个 module 脚本之前：defer 脚本与 module 脚本按文档顺序在解析完成后执行，
 // 这样补丁能在上游读取 localStorage 布局状态之前先行写入。
 function injectPatchTags(html, prefix) {
-  const css = `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}patch.css">`;
+  const css = `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}patch.css">`
+    + `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}completion-volume.css">`;
   const js = `<script src="${prefix}${PATCH_ROUTE}patch.js" defer></script>`
+    + `<script src="${prefix}${PATCH_ROUTE}completion-volume.js" defer></script>`
     + `<script src="${prefix}${PATCH_ROUTE}360x.js" defer></script>`; // 360x
   let out = html;
   const head = out.search(/<\/head\s*>/i);

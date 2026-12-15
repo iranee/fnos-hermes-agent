@@ -99,7 +99,9 @@ jobs:
           npm ci --include=dev --ignore-scripts --no-audit --no-fund
           npm ci --prefix app/server/vendor/whatsapp-bridge --ignore-scripts --no-audit --no-fund
           FNPACK="$RUNNER_TEMP/fnpack-1.2.3-linux-amd64"
-          curl --fail --show-error --location https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64 --output "$FNPACK"
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 900 --retry 5 --retry-all-errors --retry-delay 5 \
+            https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64 --output "$FNPACK"
           printf '54b97fa7b70968c4d05c79840f5daeff508957d0bb2062fdb0376d00d9615c93  %s\n' "$FNPACK" | sha256sum --check
           chmod 755 "$FNPACK"
           printf 'FNPACK_BIN=%s\n' "$FNPACK" >> "$GITHUB_ENV"

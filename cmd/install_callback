@@ -298,7 +298,7 @@ PY
     fi
     log_msg "uv candidate verified: ${UV_VERSION}"
 
-    # 备份保留在 DATA_DIR。不先移走旧文件，发布用同文件系统的原子 rename。
+    # 备份放在 uv 同目录，安装成功后由 collect 删除。不先移走旧文件，发布用同文件系统的原子 rename。
     if [[ -e "$UV_PATH" || -L "$UV_PATH" ]]; then
         if [[ ! -f "$UV_PATH" && ! -L "$UV_PATH" ]]; then
             toast_err "uv: refusing to replace non-file: ${UV_PATH}"
@@ -374,6 +374,8 @@ callback_exit() {
         printf 'ERROR: deferred runtime cleanup failed; all generations retained
 ' >&2
         [[ "$rc" != 0 ]] || rc=1
+    elif [[ "$rc" == 0 ]]; then
+        collect_unused_runtime || :
     fi
     hook_exit "$rc"
 }

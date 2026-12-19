@@ -405,7 +405,7 @@ def stage(payload, data, commit, tag):
             if read_json(target / 'kernel.json') != current:
                 raise RuntimeError('Existing generation descriptor mismatch')
         except Exception as error:
-            # 校验不过的旧源码改名留存，不删除，再解出本包源码。
+            # 校验不过的旧源码先改名挪开，再解出本包源码；挪开的那份由 collect 在安装成功后删除。
             aside = store / f'.replaced-{commit[:12]}-{datetime.datetime.now().strftime("%Y%m%d%H%M%S")}-{os.getpid()}'
             os.rename(target, aside)
             print(f'[源码落盘] 已有同提交源码未通过校验（{error}），已移到 {aside}，改用本包源码。', file=sys.stderr)
@@ -418,7 +418,7 @@ def stage(payload, data, commit, tag):
     no_links(archive)
     if not archive.is_file() or archive.stat().st_size != note['size'] or digest(archive) != note['sha256']:
         raise RuntimeError('Packaged source archive missing or changed')
-    # Failed staging is retained, never recursively deleted.
+    # Failed staging is left in place here; collect removes it after a later successful install.
     work = Path(tempfile.mkdtemp(prefix='.stage-', dir=store))
     unpack(archive, work / 'src')
     copied = verify(work / 'src', commit, tag)
@@ -784,6 +784,105 @@ def rollback_selection(data):
         restore_selection(data, read_json(journal))
 
 
+# 只认本应用自己起的名字；不认识的一律不动。
+UNUSED_RUNTIME = re.compile(r'\.(?:hermes-venv-(?:previous|failed)|node-previous)-[A-Za-z0-9]{8}'
+                            r'|\.recovery-(?:previous|failed)-(?:[a-f0-9]{16}|[a-f0-9]{32})')
+UNUSED_UV = re.compile(r'\.uv-backup\.[A-Za-z0-9]{6}')
+UNUSED_SELECTION = re.compile(r'\.previous-[A-Za-z0-9_-]+\.json|\.rollback-[A-Za-z0-9_-]+|\.active-[A-Za-z0-9-]+\.tmp')
+GIT_GENERATION = re.compile(r'[a-f0-9]{32}')
+PACKAGED_GENERATION = re.compile(r'[a-f0-9]{40}|\.replaced-[a-f0-9]{12}-[0-9]{14}-[0-9]+|\.stage-[A-Za-z0-9_]+')
+COLLECT_LOCKS = ('.hermes-runtime-install.lock', '.hermes-node-install.lock', '.hermes-src/.selection-publish.lock')
+
+
+def git_selection(kernels):
+    pointer = kernels / 'active.json'
+    if not os.path.lexists(pointer):
+        return None
+    choice = read_json(pointer)
+    if (not isinstance(choice, dict) or not set(choice) <= {'schema', 'id'}
+            or type(choice.get('schema')) is not int or choice['schema'] != 1
+            or not isinstance(choice.get('id'), str) or not GIT_GENERATION.fullmatch(choice['id'])):
+        raise RuntimeError('Invalid active kernel selection')
+    return choice['id']
+
+
+def package_selection(store):
+    # 和面板 registered() 同一套判定，只核对身份，不重新校验整棵源码。
+    choice = read_json(store / 'active.json')
+    if (not isinstance(choice, dict) or set(choice) != {'schema', 'owner', 'commit', 'tag', 'receipt_sha256'}
+            or type(choice['schema']) is not int or choice['schema'] != 1 or choice['owner'] != STORE_OWNER
+            or not all(isinstance(choice[key], str) for key in ('commit', 'tag', 'receipt_sha256'))
+            or not re.fullmatch('[a-f0-9]{40}', choice['commit'])
+            or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', choice['tag'])):
+        raise RuntimeError('Invalid persistent packaged kernel selection')
+    source = store / choice['commit'] / 'src'
+    plain_dir(source.parent)
+    plain_dir(source)
+    saved = receipt_identity(source, choice['commit'], choice['tag'])
+    if choice != descriptor(source, saved) or read_json(source.parent / 'kernel.json') != choice:
+        raise RuntimeError('Persistent source descriptor/receipt mismatch')
+    return choice['commit']
+
+
+def discard(path, removed):
+    try:
+        if stat.S_ISDIR(path.lstat().st_mode):
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        removed.append(path.name)
+    except OSError as error:
+        print(f'[清理] 未能删除 {path}：{error}', file=sys.stderr)
+
+
+def collect(data, owned=False):
+    """删掉不再使用的旧源码、旧环境和选择副本。data 是 runtime 目录，用户数据不在这里。"""
+    if not data.is_absolute() or data.name != 'runtime':
+        raise RuntimeError('Expected an absolute runtime directory')
+    plain_dir(data)
+    held = [name for name in COLLECT_LOCKS if os.path.lexists(data / name)]
+    if not owned and os.path.lexists(data / '.fnos-kernel-update.lock'):
+        held.append('.fnos-kernel-update.lock')
+    if held:
+        print(f'[清理] 有安装或更新任务未结束（{"、".join(held)}），这次不清理旧文件。')
+        return False
+    removed = []
+    for name in sorted(os.listdir(data)):
+        if UNUSED_RUNTIME.fullmatch(name):
+            discard(data / name, removed)
+    tools = data / 'bin'
+    if tools.is_dir() and not tools.is_symlink():
+        for name in sorted(os.listdir(tools)):
+            if UNUSED_UV.fullmatch(name):
+                discard(tools / name, removed)
+    stores, confirmed = [], False
+    for root, pattern, selection in ((data / '.hermes-src', GIT_GENERATION, git_selection),
+                                     (data / 'packaged-kernels', PACKAGED_GENERATION, package_selection)):
+        if not os.path.lexists(root):
+            continue
+        try:
+            plain_dir(root)
+            keep = selection(root)
+        except Exception as error:
+            print(f'[清理] 无法确认 {root.name} 当前选中的源码（{error}），这里的旧源码不清理。', file=sys.stderr)
+            continue
+        stores.append((root, pattern, keep))
+        confirmed = confirmed or (keep is not None and (root / keep / 'src/hermes_cli/main.py').is_file())
+    if stores and not confirmed:
+        # 没有一份确认可用的源码时，其余副本还可能用来恢复。
+        print('[清理] 没有确认到正在使用的内核源码，旧源码不清理。', file=sys.stderr)
+        stores = []
+    for root, pattern, keep in stores:
+        for name in sorted(os.listdir(root)):
+            if name != keep and (pattern.fullmatch(name) or UNUSED_SELECTION.fullmatch(name)):
+                discard(root / name, removed)
+    if removed:
+        print(f'[清理] 已删除 {len(removed)} 项不再使用的旧源码和旧环境：{"、".join(removed)}')
+    else:
+        print('[清理] 没有需要清理的旧源码和旧环境。')
+    return True
+
+
 if __name__ == '__main__':
     mode, *args = sys.argv[1:]
     try:
@@ -796,6 +895,7 @@ if __name__ == '__main__':
         elif mode == 'reuse': print(readonly_selection(Path(args[0]), Path(args[1]).resolve(strict=True)))
         elif mode == 'publish': publish(Path(args[0]), Path(args[1]))
         elif mode == 'rollback-selection': rollback_selection(Path(args[0]))
+        elif mode == 'collect': collect(Path(args[0]), args[1:] == ['owned'])
         else: raise RuntimeError(f'Unknown helper mode: {mode}')
     except Exception as error:
         print(f'package-kernel [{mode}]: {error}', file=sys.stderr)

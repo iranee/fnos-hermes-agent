@@ -15,6 +15,7 @@ const MAX_PENDING_MESSAGES = 64;
 const PATCH_ROUTE = "/__fnos/";
 const PATCH_FILES = {
   "patch.js": "text/javascript; charset=utf-8",
+  "bundled-plugins.js": "text/javascript; charset=utf-8",
   "patch.css": "text/css; charset=utf-8",
   "completion-volume.js": "text/javascript; charset=utf-8",
   "completion-volume.css": "text/css; charset=utf-8",
@@ -88,12 +89,14 @@ function patchableHtml(incoming, method) {
 
 // 补丁脚本插在页面首个 module 脚本之前：defer 脚本与 module 脚本按文档顺序在解析完成后执行，
 // 这样补丁能在上游读取 localStorage 布局状态之前先行写入。
-function injectPatchTags(html, prefix) {
-  const css = `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}patch.css">`
-    + `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}completion-volume.css">`;
-  const js = `<script src="${prefix}${PATCH_ROUTE}patch.js" defer></script>`
-    + `<script src="${prefix}${PATCH_ROUTE}completion-volume.js" defer></script>`
-    + `<script src="${prefix}${PATCH_ROUTE}360x.js" defer></script>`; // 360x
+function injectPatchTags(html, prefix, bundledDefaults) {
+  const css = `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}patch.css">` +
+    `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}completion-volume.css">`;
+  // 同步执行，确保官方插件 store 的模块初始化先读到默认选择。
+  let js = `<script src="${prefix}${PATCH_ROUTE}bundled-plugins.js"${bundledDefaults.includes('fnos-folders') ? ' data-fnos-bundled-plugin="fnos-folders"' : ''}></script>`;
+  js += `<script src="${prefix}${PATCH_ROUTE}patch.js" defer></script>`;
+  js += `<script src="${prefix}${PATCH_ROUTE}completion-volume.js" defer></script>`;
+  js += `<script src="${prefix}${PATCH_ROUTE}360x.js" defer></script>`; // 360x
   let out = html;
   const head = out.search(/<\/head\s*>/i);
   out = head >= 0 ? out.slice(0, head) + css + out.slice(head) : css + out;
@@ -103,7 +106,7 @@ function injectPatchTags(html, prefix) {
   return body >= 0 ? out.slice(0, body) + js + out.slice(body) : out + js;
 }
 
-async function patchedResponse(incoming, prefix, embeddable) {
+async function patchedResponse(incoming, prefix, embeddable, getBundledDesktopDefaults) {
   const chunks = [];
   let size = 0;
   for await (const chunk of incoming) {
@@ -111,7 +114,17 @@ async function patchedResponse(incoming, prefix, embeddable) {
     if (size > MAX_PATCHED_HTML_BYTES) throw new Error("WebApp page too large to patch");
     chunks.push(chunk);
   }
-  const html = injectPatchTags(Buffer.concat(chunks).toString("utf8"), prefix);
+  let bundledDefaults = [];
+  let defaultsTimer;
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(getBundledDesktopDefaults),
+      new Promise(resolve => { defaultsTimer = setTimeout(() => resolve([]), 5000); }),
+    ]);
+    if (Array.isArray(result)) bundledDefaults = result;
+  } catch { /* 默认状态查询失败不影响打开 WebApp。 */ }
+  finally { clearTimeout(defaultsTimer); }
+  const html = injectPatchTags(Buffer.concat(chunks).toString("utf8"), prefix, bundledDefaults);
   const headers = upstreamHeaders(incoming.rawHeaders, embeddable);
   headers.delete("content-length");
   return new Response(html, { status: 200, statusText: incoming.statusMessage, headers });
@@ -151,7 +164,8 @@ function closePeer(ws, code, reason) {
  * 传入 patchDir 时，WebApp 页面 HTML 会追加同源的 __fnos/patch.css 与 __fnos/patch.js 外链，
  * 这两个文件直接从 patchDir 提供，不经上游。用于在不改动上游前端的前提下修补界面问题。
  */
-export function createWebappProxy({ port, getPort = () => port, basePath, authorize, patchDir = null }) {
+export function createWebappProxy({ port, getPort = () => port, basePath, authorize, patchDir = null,
+  getBundledDesktopDefaults = () => [] }) {
   if (typeof getPort !== "function") throw new TypeError("Invalid WebApp port getter");
   if (typeof basePath !== "string" || (basePath && !basePath.startsWith("/")) ||
       /[?#\\%\s]/.test(basePath) || basePath.includes("//") ||
@@ -248,7 +262,7 @@ export function createWebappProxy({ port, getPort = () => port, basePath, author
         clearTimeout(timer);
         if (patching && patchableHtml(res, req.method)) {
           buffering = true;
-          patchedResponse(res, prefix, embeddable).then(resolve, () => { res.destroy(); resolve(failure(502)); });
+          patchedResponse(res, prefix, embeddable, getBundledDesktopDefaults).then(resolve, () => { res.destroy(); resolve(failure(502)); });
           return;
         }
         try { resolve(asResponse(res, req.method, embeddable)); }

@@ -6,7 +6,7 @@
   'use strict';
   if (window.__fnosWebappPatch) return;
 
-  const VERSION = '38';
+  const VERSION = '39';
   const TAG = '[fnos-webapp-patch]';
   const touchQuery = window.matchMedia ? window.matchMedia('(hover: none), (pointer: coarse)') : null;
   const narrowQuery = window.matchMedia ? window.matchMedia('(max-width: 639.98px)') : null;
@@ -86,7 +86,7 @@
   /* ---- 修补 4：v0.23.1 browser 宿主停用后端更新检查与升级 ----
      WebApp 右下角后端面板与设置「关于」里的 backend UpdateStatusCard 会请求
      GET /api/hermes/update/check（每次都会访问 GitHub），更新按钮会 POST /api/hermes/update。
-     browser 宿主下这两个精确路径一律直接拒绝，不发网络请求；升级只走管理面板「更新」页。
+     browser 宿主下这两个精确路径不发更新请求：检查返回不可更新状态，升级直接拒绝；升级只走管理面板「更新」页。
      状态、回执和其他 API 原样放行；服务端 monitor 也会拒绝 /webapp 下这两个路由。 */
   const UPDATE_CHECK_PATH = '/api/hermes/update/check';
   const UPDATE_APPLY_PATH = '/api/hermes/update';
@@ -122,16 +122,18 @@
     const original = bridge.api;
     const wrapped = function (...args) {
       if (!browserHost() || !blockedUpdateRequest(args[0])) return original.apply(this, args);
-      // 新外观「关于与更新」的“机器”一栏没有卡片可盖：按上游“后端不支持自更新”的应答返回，
-      // 上游自己就不显示检查按钮和“无法连接更新服务器”。升级请求仍然拒绝。
-      if (portalShell() && args[0].path.split('?')[0] === UPDATE_CHECK_PATH) {
+      if (args[0].path.split('?')[0] === UPDATE_CHECK_PATH) {
+        const connectionId = args[0].connectionId || 'local';
         const disabled = version => ({
           install_method: 'fnos', current_version: version, behind: null, update_available: false,
-          can_apply: false, update_command: null, message: DISABLED_MESSAGE,
+          can_apply: false, update_command: null,
+          message: portalShell() ? DISABLED_MESSAGE : (version ? '当前版本 v' + version.replace(/^v/i, '') : '当前版本未知'),
         });
-        // 版本取自健康接口，命令面板的“更新 Hermes”一行靠它显示后端版本。
-        return Promise.resolve().then(() => bridge.getVersion()).then(
-          info => disabled(String((info && (info.backendVersion || info.appVersion)) || '')), () => disabled(''));
+        // v1.0.4 的 api 默认 local，getVersion 默认当前连接，必须显式对齐目标。
+        return Promise.resolve().then(() => bridge.getVersion({ connectionId })).then(info => {
+          const value = info && (info.backendVersion || (connectionId === 'local' ? info.appVersion : ''));
+          return disabled(typeof value === 'string' ? value.trim() : '');
+        }, () => disabled(''));
       }
       const error = new Error(DISABLED_MESSAGE);
       error.code = DISABLED_CODE;
@@ -187,65 +189,6 @@
   new MutationObserver(() => patchBrowserBridge(window.hermesDesktop)).observe(document.documentElement, {
     attributes: true, attributeFilter: ['data-hermes-desktop-host'],
   });
-
-  // backend 卡片结构：首行 + 含「立即检查」(textStrong + refresh 图标) 的操作区。client 卡片没有操作区，不受影响。
-  // 原内容与按钮由 CSS 隐藏（不删除 React 节点），只追加一行当前后端版本。
-  function backendUpdateCard(card) {
-    const row = card.firstElementChild;
-    const actions = card.querySelector(':scope > div.mt-3.flex.flex-wrap.items-center.gap-4');
-    return Boolean(row?.matches('div.flex.items-start.gap-2') && row !== actions &&
-      row.querySelector(':scope > div.min-w-0 > p.font-medium') &&
-      actions?.querySelector(':scope > button[data-slot="button"][data-variant="textStrong"] > :is(svg.tabler-icon-refresh, svg[data-pixel-icon="refresh"])'));
-  }
-  // browser 宿主的 getVersion 读健康接口的 displayVersion，与设置「关于」里的后端版本同源；不经过被拒绝的更新检查。
-  let backendVersion = null, backendVersionRequest = null, backendVersionAt = 0;
-  function backendVersionText() {
-    if (backendVersion) return '当前版本 v' + backendVersion.replace(/^v/i, '');
-    return backendVersion === null ? '当前版本' : '当前版本未知';
-  }
-  function requestBackendVersion() {
-    const bridge = window.hermesDesktop;
-    if (backendVersion || backendVersionRequest || !bridge || typeof bridge.getVersion !== 'function' ||
-        Date.now() - backendVersionAt < 10000) return;
-    backendVersionAt = Date.now();
-    backendVersionRequest = Promise.resolve().then(() => bridge.getVersion()).then(info => {
-      const value = info && typeof info === 'object' ? (info.backendVersion || info.appVersion) : '';
-      backendVersion = typeof value === 'string' ? value.trim() : '';
-    }, () => { backendVersion = ''; }).then(() => {
-      backendVersionRequest = null;
-      syncUpdateCards();
-    });
-  }
-  function syncUpdateCards() {
-    for (const card of document.querySelectorAll('div.rounded-xl.border.px-4.py-3.text-sm, [data-fnos-update-disabled]')) {
-      const existing = card.querySelector(':scope > [data-fnos-update-view]');
-      if (!browserHost() || !backendUpdateCard(card)) {
-        existing?.remove();
-        card.removeAttribute('data-fnos-update-disabled');
-        continue;
-      }
-      if (!card.hasAttribute('data-fnos-update-disabled')) card.setAttribute('data-fnos-update-disabled', '');
-      if (!backendVersion) requestBackendVersion();
-      const text = backendVersionText();
-      if (existing) {
-        if (existing.firstElementChild && existing.firstElementChild.textContent !== text) existing.firstElementChild.textContent = text;
-        continue;
-      }
-      const view = document.createElement('div');
-      view.setAttribute('data-fnos-update-view', '');
-      view.setAttribute('role', 'status');
-      const line = document.createElement('p');
-      line.className = 'font-medium';
-      line.textContent = text;
-      view.appendChild(line);
-      card.appendChild(view);
-    }
-  }
-  new MutationObserver(syncUpdateCards).observe(document.documentElement, {
-    subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['data-hermes-desktop-host', 'class'],
-  });
-  syncUpdateCards();
 
   /* ---- 修补 5：v0.23.1 compact ModelPill + 关联菜单的手机搜索 ----
      tile 没有 data-tour，故在 composer-root 内核对 aria-label 模板、trigger 和 ChevronDown。

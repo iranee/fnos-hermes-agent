@@ -63,7 +63,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     protectedSet.add(rel);
   }
   let job = null, active = null, deleting = null, stopped = false, persistenceFault = "", storageFault = "", paths = null;
-  let legacyPending = true, legacyProbe = "absent", seenAuthority = false;
+  let seenAuthority = false;
   // 本实例把同一把锁借给内核更新或删除备份时记下用途；只存内存，别的实例持锁仍按“持锁者不明”处理。
   let reserved = null;
   const authorityDir = path.join(dataDir, ".backup-state"), lock = createBackupLock(authorityDir);
@@ -88,8 +88,8 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
   }
   const stateFile = () => path.join(authorityDir, "backup-job.json");
   function save() {
-    saveJSON(stateFile(), { schema: 1, owner: OWNER, job, legacyPending });
-    if (!legacyPending && paths && !storageFault) {
+    saveJSON(stateFile(), { schema: 1, owner: OWNER, job });
+    if (paths && !storageFault) {
       try {
         directory(paths.root); directory(paths.stateDir);
         saveJSON(path.join(paths.stateDir, "backup-job.json"), { schema: 1, owner: OWNER, job });
@@ -111,8 +111,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     directory(dataDir); directory(authorityDir);
     if (!optional(stateFile())) throw fail("state-missing", "本机恢复状态丢失，保留停服门禁");
     const saved = readState(stateFile());
-    if (typeof saved.legacyPending !== "boolean") throw fail("state-invalid");
-    job = saved.job; legacyPending = saved.legacyPending; seenAuthority = true;
+    job = saved.job; seenAuthority = true;
   }
   function initialize() {
     if (optional(authorityDir)) return;
@@ -125,35 +124,6 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     save();
     held.release();
   }
-  function migrateLegacy() {
-    legacyProbe = "absent";
-    if (!legacyPending || storageFault || lock.probe() !== "absent") return;
-    const legacyLock = createBackupLock(paths.stateDir);
-    legacyProbe = legacyLock.probe();
-    const held = lock.acquire();
-    let prior;
-    try {
-      load();
-      if (!legacyPending) return;
-      if (["live", "unknown"].includes(legacyProbe)) {
-        const file = path.join(paths.stateDir, "backup-job.json");
-        if (!job && optional(file)) {
-          job = readState(file).job;
-          if (job) { job.recoveryRequired = true; save(); }
-        }
-        return;
-      }
-      if (optional(paths.stateDir)) {
-        directory(paths.root); directory(paths.stateDir);
-        prior = legacyLock.acquire();
-        const file = path.join(paths.stateDir, "backup-job.json");
-        if (optional(file)) job = readState(file).job;
-      }
-      legacyPending = false;
-      save();
-      legacyProbe = "absent";
-    } finally { try { prior?.release(); } finally { held.release(); } }
-  }
   function refresh() {
     if (active || persistenceFault) return;
     try { locations(); storageFault = ""; }
@@ -161,11 +131,9 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     try {
       if (!optional(authorityDir)) {
         if (seenAuthority || job) throw fail("state-missing", "本机恢复状态目录丢失，保留停服门禁");
-        legacyProbe = paths && !storageFault ? createBackupLock(paths.stateDir).probe() : "absent";
-        if (legacyProbe === "absent" && (storageFault || !optional(path.join(paths.stateDir, "backup-job.json")))) return;
-        initialize();
+        return;
       }
-      load(); migrateLegacy();
+      load();
       const probe = lock.probe();
       if ((job?.state === "running" || (!job && probe !== "absent")) && !["live", "unknown"].includes(probe)) {
         const held = lock.acquire();
@@ -186,8 +154,8 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
   function runtimeStatus() { try { return { ...recovery.status() }; } catch { return { sourceReady: false, runtimeReady: false, sourcePath: null, version: null, reason: "recovery-status-failed" }; } }
   function maintenanceStatus() {
     refresh();
-    const localProbe = lock.probe(), probe = localProbe === "absent" ? legacyProbe : localProbe;
-    const reservation = reserved && localProbe === "live" ? reserved.owner : null;
+    const probe = lock.probe();
+    const reservation = reserved && probe === "live" ? reserved.owner : null;
     const recoveryRequired = Boolean(persistenceFault || job?.recoveryRequired || ["unknown", "stale"].includes(probe) || (!active && probe === "live" && !reservation));
     // 本实例正在跑的普通备份：占着备份锁，但服务照常运行。
     const hotBackup = Boolean(active) && keepsServices(job?.kind) && job.state === "running";
@@ -654,8 +622,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       throw fail("kernel-missing", "恢复需要可用的内核运行环境，请先重建；仍可备份、查看和删除私有数据备份");
     }
     locations(true);
-    initialize(); migrateLegacy();
-    if (["live", "unknown"].includes(legacyProbe)) throw fail("operation-busy");
+    initialize();
     const held = lock.acquire();
     let ctx;
     try {
@@ -723,8 +690,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     const before = maintenanceStatus();
     if (stopped || stopping()) throw fail("shutting-down", "服务正在关闭", 503);
     if (before.busy || before.recoveryRequired) throw fail("operation-busy", "请先完成备份恢复任务并处理暂停");
-    initialize(); migrateLegacy();
-    if (["live", "unknown"].includes(legacyProbe)) throw fail("operation-busy");
+    initialize();
     const held = lock.acquire();
     try {
       load();

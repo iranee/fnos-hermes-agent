@@ -11,12 +11,14 @@ HELPERS = {
     "model-config": "model-config.py",
     "source-check": "source-check.py",
     "backup-kernel": "backup-kernel.py",
+    "managed-web": "managed-web.py",
+    "runtime-gc": "runtime-gc.py",
 }
 
 
 def _helper_path(name):
     if name not in HELPERS:
-        raise ValueError("expected helper: webapp-control, model-config, source-check or backup-kernel")
+        raise ValueError("expected helper: " + ", ".join(HELPERS))
 
     directories = {}
     for key in ("APP_DIR", "DATA_DIR", "HOME", "HERMES_HOME"):

@@ -346,7 +346,7 @@ function acceptReceipt(before, after, { correlation, started, ended, currentSha,
  *   quota({signal,env,onEvent}) is read-only/advisory. Never persist its raw result.
  */
 export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, runtime, bootstrap, checker,
-  networkProxy, services, credentials, run = runKernelProcess, log = () => {}, acquireMaintenance = () => null }) {
+  networkProxy, services, credentials, run = runKernelProcess, log = () => {}, acquireMaintenance = () => null, collect }) {
   try { directories(dataDir); directories(runtimeDir); directories(varDir); } catch { throw fail("storage-unsafe"); }
   dataDir = path.resolve(dataDir); runtimeDir = path.resolve(runtimeDir); varDir = path.resolve(varDir);
   if (![runtime?.resolve, runtime?.environment, runtime?.command, runtime?.prepareAdapter, runtime?.publishInitial,
@@ -356,10 +356,11 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
   const lock = createLock(runtimeDir), redact = redactor();
   if (credentials !== undefined && ![credentials?.environment, credentials?.cachedEnvironment, credentials?.quota]
     .every(x => typeof x === "function")) throw fail("invalid-options");
+  if (collect !== undefined && typeof collect !== "function") throw fail("invalid-options");
   // Keep the append-only bounded journal plus the existing 400-line state tail.
   // Starting a run never rotates, truncates or clears the journal.
   let storeId = newId(), job = null, rows = [], lines = [], next = 0, clearedThrough = 0, stateBytes = null, logStat = null;
-  let active = null, controller = null, stopped = false, storageError = null, progress = null;
+  let active = null, controller = null, stopped = false, storageError = null, progress = null, collecting = false;
   function selection(value) {
     if (!exact(value, ["kind", "id", "root", "launcher"]) || !["package", "source"].includes(value.kind) ||
         typeof value.root !== "string" || !path.isAbsolute(value.root) || typeof value.launcher !== "string" || !path.isAbsolute(value.launcher) ||
@@ -545,6 +546,27 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
     } finally { held?.release(); }
   }
   function aborted() { if (stopped || controller.signal.aborted) throw fail("job-interrupted"); }
+  // 删旧内核、旧环境时两把锁都还占着，但服务照常运行，所以这段时间 busy() 不算忙。
+  async function sweep(held, signal) {
+    collecting = true;
+    try { await collect({ signal, token: held.token }); }
+    catch { log("清理不再使用的旧内核和旧环境没有完成，下次启动时再试", "warn"); }
+    finally { collecting = false; }
+  }
+  // 启动后补一次清理：没有任务在跑、也没有等人工处理的恢复时才做。
+  async function collectUnused() {
+    if (!collect || stopped || active) return;
+    let maintenanceHeld, held;
+    try {
+      maintenanceHeld = acquireMaintenance(); held = lock.acquire(); load();
+      if (!storageError && !job?.recoveryRequired && !["queued", "running"].includes(job?.state)) {
+        controller = new AbortController();
+        active = sweep(held, controller.signal).finally(() => { active = null; controller = null; });
+        await active;
+      }
+    } catch { /* 别的任务占着锁，或者状态读不出来：这次不清理。 */ }
+    finally { try { held?.release(); } finally { maintenanceHeld?.release(); } }
+  }
   async function execute(held, maintenanceHeld, initialSnapshot) {
     let snapshot, hasSnapshot = false, pauseRecoveryFailed = false, resumed = false, workSucceeded = false, selected = job.initialSelection;
     let caught = null, networkLogError = null, diagnosing = false, sampleReported = false;
@@ -836,6 +858,7 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
         job.recoveryRequired ||= Boolean(job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored));
       }
       progress = null;
+      if (collect && job.state === "succeeded") await sweep(held, signal);
       try { held.release(); maintenanceHeld?.release(); }
       catch { job.state = stopped ? "interrupted" : "failed"; job.error = safeError(fail("lock-unknown")); job.recoveryRequired = true; try { save(); } catch {} }
     }
@@ -909,7 +932,7 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
       return { ok: true, clearedThrough };
     } finally { held.release(); }
   }
-  return { start, status, clearLog, busy: () => Boolean(active) || lock.busy(), async shutdown() {
+  return { start, status, clearLog, collect: collectUnused, busy: () => !collecting && (Boolean(active) || lock.busy()), async shutdown() {
     stopped = true; controller?.abort(); if (active) await active;
   } };
 }

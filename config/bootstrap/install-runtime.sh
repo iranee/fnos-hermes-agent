@@ -106,12 +106,12 @@ install_runtime() (
             old_saved=1
         fi
         # 从移动旧对象起即具备回滚能力，不依赖 uv venv 是否成功返回。
-        # 即使本次创建只完成了一半，也隔离保留，绝不 rm 用户可能写入的文件。
+        # 即使本次创建只完成了一半，也先整体挪到一旁；下次安装成功后由 collect 删除。
         if [[ "$DONE" == 0 && ( "$NEW_VENV_ATTEMPT" == 1 || "$old_saved" == 1 ) ]]; then
             if [[ -e "$VENV_DIR" || -L "$VENV_DIR" ]]; then
                 failed=$(mktemp -d "$DATA_DIR/.hermes-venv-failed-XXXXXXXX")
                 if [[ -n "$failed" ]] && mv -T -- "$VENV_DIR" "$failed/venv"; then
-                    log_msg "[venv] Failed runtime and all its files retained at $failed/venv"
+                    log_msg "[venv] Failed runtime moved aside to $failed/venv; removed after the next successful install"
                 else
                     log_msg "[venv] ERROR: cannot isolate failed runtime; files retained at $VENV_DIR"
                 fi
@@ -228,11 +228,12 @@ install_runtime() (
         log_msg "Runtime ready: $VENV_DIR (reused) running $SOURCE"
         exit 0
     fi
-    # 无法识别的文件、检查不通过的旧环境、旧的符号链接都整体原样保留，永不删除，也不会在旧环境上直接执行 uv sync。
+    # 无法识别的文件、检查不通过的旧环境、旧的符号链接都整体挪开留作本次回滚，不在旧环境上直接执行 uv sync；
+    # 安装成功后由 collect 删除挪开的那份。
     if [[ -e "$VENV_DIR" || -L "$VENV_DIR" ]]; then
         PREVIOUS_VENV=$(mktemp -d "$DATA_DIR/.hermes-venv-previous-XXXXXXXX") || exit 1
         mv -T -- "$VENV_DIR" "$PREVIOUS_VENV/venv" || { log_msg '[venv] ERROR: cannot preserve old venv'; exit 1; }
-        log_msg "[venv] Previous venv/link and all its files permanently retained at $PREVIOUS_VENV/venv; link targets and legacy .hermes-* paths untouched" || exit 1
+        log_msg "[venv] Previous venv/link moved aside to $PREVIOUS_VENV/venv until this install succeeds; link targets and legacy .hermes-* paths untouched" || exit 1
     fi
     # 必须直接创建在固定路径，console script 的绝对 shebang 不可在之后搬迁。
     NEW_VENV_ATTEMPT=1
@@ -494,7 +495,7 @@ ensure_node() (
         log_msg '[node] ERROR: 未找到可用的 fnOS Node.js 26 或更新版本，请在应用中心安装或修复；未下载 Node，原运行时保留'
         exit 1
     fi
-    # 绝不合并进或删除旧目录（可能含用户文件）。整体保留旧目录树或符号链接，发布失败时回滚。
+    # 绝不合并进旧目录。旧目录树或符号链接整体挪开，发布失败时回滚；安装成功后由 collect 删除。
     if [[ -e "$NODE_ROOT" || -L "$NODE_ROOT" ]]; then
         BACKUP=$(mktemp -d "$DATA_DIR/.node-previous-XXXXXXXX") || exit 1
         mv -- "$NODE_ROOT" "$BACKUP/node" || exit 1
@@ -505,7 +506,7 @@ ensure_node() (
         fi
         exit 1
     fi
-    log_msg "[node] Required runtime ready: $NODE_SRC; previous runtime retained at ${BACKUP:-none}"
+    log_msg "[node] Required runtime ready: $NODE_SRC; previous runtime moved aside to ${BACKUP:-none}"
 )
 
 
@@ -535,6 +536,20 @@ publish_package_selection() (
     env -i PATH=/usr/bin:/bin "$VENV_DIR/bin/python3" -I -B -S         "$APP_DIR/config/bootstrap/package-kernel.py" publish "$physical_var/runtime"         "$physical_var/runtime/packaged-kernels/$HERMES_COMMIT/src"
 )
 
+# 安装或升级成功后删掉不再使用的旧源码、旧环境；只动 runtime，清理不成不影响安装结果。
+collect_unused_runtime() (
+    local physical_var python
+    physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 0
+    python="$physical_var/runtime/venv/bin/python3"
+    if [[ ! -x "$python" ]]; then
+        log_msg '[清理] 运行环境里没有可用的 Python，这次不清理旧文件。'
+        exit 0
+    fi
+    env -i PATH=/usr/bin:/bin "$python" -I -B -S "$APP_DIR/config/bootstrap/package-kernel.py" collect "$physical_var/runtime" ||
+        log_msg '[清理] 旧源码和旧环境没有清理完，下次启动时再试。'
+    exit 0
+)
+
 # Transfer rollback ownership to the callback until prompts/permissions/final selection succeed.
 finish_deferred_runtime() (
     [[ "${FNOS_RUNTIME_TRANSACTION_OWNED:-0}" == 1 ]] || exit 0
@@ -561,7 +576,7 @@ finish_deferred_runtime() (
         if [[ -e "$VENV_DIR" || -L "$VENV_DIR" ]]; then
             failed=$(mktemp -d "$DATA_DIR/.hermes-venv-failed-XXXXXXXX") || exit 1
             mv -T -- "$VENV_DIR" "$failed/venv" || exit 1
-            log_msg "[venv] Callback failed; new runtime retained at $failed/venv"
+            log_msg "[venv] Callback failed; new runtime moved aside to $failed/venv"
         fi
         if [[ -n "$previous" ]]; then
             mv -T -- "$previous/venv" "$VENV_DIR" || exit 1

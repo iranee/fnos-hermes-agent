@@ -129,8 +129,9 @@ function same(a, b) {
 }
 
 /** Requires an injected, argv-based run implementation. The caller owns serialization,
- * the maintenance window, proxy lifetime and publication. Failed generations are never removed
- * (a local-source attempt that fails is emptied and redone by download inside the same generation).
+ * the maintenance window, proxy lifetime and publication. Failed generations stay until the next
+ * successful update or the startup cleanup removes them (a local-source attempt that fails is emptied
+ * and redone by download inside the same generation).
  * complete() runs official config/skills migrations: source fallback is NOT a data rollback.
  */
 export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, varDir, runtime, run, retryDelayMs = 3000 }) {
@@ -565,7 +566,7 @@ export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, v
     mkdirSync(root);
     const selected = { kind: "source", id, root, launcher: path.join(root, ".hermes", "bin", "hermes") };
     const ctx = job(initial, selected, options);
-    ctx.log(`正在准备独立的内核源码与运行环境；构建目录：${generationDir}（失败时保留此目录供排查）`);
+    ctx.log(`正在准备独立的内核源码与运行环境；构建目录：${generationDir}（失败时暂留此目录供排查，下次清理时删除）`);
     ctx.log("正在检查构建用 Python、SSL 与 SQLite");
     await health(ctx);
     ctx.log("构建工具检查通过");

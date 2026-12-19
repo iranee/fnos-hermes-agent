@@ -289,7 +289,7 @@ def rebuild(source, kind, env=None):
     if os.path.lexists(venv):
         previous = data/('.recovery-previous-' + uuid.uuid4().hex)
         venv.rename(previous)
-        print(f'[runtime] 原私有环境保留于 {previous}', flush=True)
+        print(f'[runtime] 重建期间原私有环境暂存于 {previous}', flush=True)
     try:
         execute([uv, 'venv', '--no-config', '--python', python, venv], env, data)
         if kind == 'source':
@@ -337,7 +337,7 @@ def rebuild(source, kind, env=None):
         if os.path.lexists(venv):
             failed = data/('.recovery-failed-' + uuid.uuid4().hex)
             venv.rename(failed)
-            print(f'[runtime] 失败环境保留于 {failed}', flush=True)
+            print(f'[runtime] 失败环境已挪到 {failed}，下次清理时删除', flush=True)
         if previous is not None:
             previous.rename(venv)
         raise

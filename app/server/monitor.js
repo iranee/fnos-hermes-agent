@@ -16,9 +16,8 @@ import { createKernelBootstrap } from "./kernel-bootstrap.js";
 import { createKernelUpdateJob } from "./kernel-update-job.js";
 import { runKernelProcess } from "./kernel-process.js";
 import { createKernelMaintenance } from "./kernel-maintenance.js";
-import { createSharedStorage } from "./shared-storage.js";
 import { createRuntimeRecovery } from "./runtime-recovery.js";
-import { createBackupRestore } from "./backup-restore.js";
+import { createFolderFeature } from "./folder-access/integration.js";
 import { createRecoveryApi, createBackupControlApi } from "./recovery-api.js";
 import { createKernelControl } from "./kernel-control.js";
 import { createKernelNativeApi } from "./kernel-native-api.js";
@@ -844,6 +843,7 @@ const webappProxy = createWebappProxy({
   authorize: req => isFnosAdmin(req),
   // 面板注入 WebApp 的界面补丁：ui/webapp-patch/patch.{js,css} 注入到 WebApp 页面，不改动 hermes-src。
   patchDir: `${STATIC_DIR}/webapp-patch`,
+  getBundledDesktopDefaults: () => pythonControl.control('bundled-desktop-defaults', undefined, { timeout: 5000 }),
 });
 
 const gatewayPortStartup = createGatewayPortStartup({
@@ -910,6 +910,13 @@ const kernelBootstrap = createKernelBootstrap({ appDir: APP_DIR, dataDir: DATA_D
 kernelUpdateJob = createKernelUpdateJob({ dataDir: DATA_DIR, runtimeDir: RUNTIME_DIR, varDir: VAR_DIR, runtime: kernelRuntime,
   bootstrap: kernelBootstrap, checker: kernelUpdateCheck, networkProxy, credentials: githubCredentials,
   acquireMaintenance: () => backupRestore.reserveUpdate(),
+  async collect({ signal, token }) {
+    if (kernelRuntime.missing()) return;
+    const command = kernelRuntime.command([], { helper: "runtime-gc" });
+    // 带上任务令牌：面板意外退出后，更新锁仍认得这个子进程，不会让新任务和它同时动运行目录。
+    await runKernelProcess(command.executable, command.args, { cwd: command.cwd, signal,
+      env: { ...command.env, FNOS_KERNEL_UPDATE_JOB_TOKEN: token }, onLine: text => log(`[kernel-update][info] ${text}`) });
+  },
   services: { ...kernelMaintenance, async resume(...args) {
     try { return await kernelMaintenance.resume(...args); }
     finally {
@@ -920,25 +927,30 @@ kernelUpdateJob = createKernelUpdateJob({ dataDir: DATA_DIR, runtimeDir: RUNTIME
     }
   } },
   log: (text, level) => log(`[kernel-update][${level || "info"}] ${text}`) });
-const sharedStorage = createSharedStorage({ appDir: APP_DIR, dataDir: DATA_DIR, varDir: VAR_DIR });
 const runtimeRecovery = createRuntimeRecovery({ appDir: APP_DIR, dataDir: DATA_DIR, runtimeDir: RUNTIME_DIR, varDir: VAR_DIR,
   runtime: kernelRuntime, run: runKernelProcess });
-backupRestore = createBackupRestore({ runtime: kernelRuntime,
-  maintenance: { ...kernelMaintenance, async resume(...args) {
-    const result = await kernelMaintenance.resume(...args);
-    if (args[0]) await refreshHermesVersion();
-    return result;
-  } },
-  dataDir: DATA_DIR, storage: sharedStorage, recovery: runtimeRecovery, userLayout: true, run: runKernelProcess,
-  updateBusy: () => {
-    const state = kernelUpdateJob.status();
-    return kernelUpdateJob.busy() || !!state.storageError || !!state.job?.recoveryRequired;
+const folderFeature = createFolderFeature({
+  appDir: APP_DIR, varDir: VAR_DIR, token: MONITOR_TOKEN, basePath: BASE_PATH,
+  backupOptions: { runtime: kernelRuntime,
+    maintenance: { ...kernelMaintenance, async resume(...args) {
+      const result = await kernelMaintenance.resume(...args);
+      if (args[0]) await refreshHermesVersion();
+      return result;
+    } },
+    dataDir: DATA_DIR, recovery: runtimeRecovery, userLayout: true, run: runKernelProcess,
+    updateBusy: () => {
+      const state = kernelUpdateJob.status();
+      return kernelUpdateJob.busy() || !!state.storageError || !!state.job?.recoveryRequired;
+    },
+    stopping: () => shuttingDown,
+    readWebappEnabled: async () => (await instanceControl("settings")).enabled,
+    log: text => log(`[backup] ${text}`),
+    protectedPaths: [".hermes-src/active.json", "packaged-kernels/active.json", ".monitor_token", ".fnos-kernel-update.lock"],
   },
-  stopping: () => shuttingDown,
-  readWebappEnabled: async () => (await instanceControl("settings")).enabled,
-  log: text => log(`[backup] ${text}`),
-  protectedPaths: [".hermes-src/active.json", "packaged-kernels/active.json", ".monitor_token", ".fnos-kernel-update.lock"],
 });
+backupRestore = folderFeature.backup;
+// 升级后不必等用户打开设置页，Hermes 读到的目录清单就跟系统授权一致。
+void folderFeature.syncFolders().catch(error => log(`[folders] 启动时同步授权目录未完成：${error.message}`));
 const recoveryApi = createRecoveryApi({ service: backupRestore, token: MONITOR_TOKEN });
 const startKernelUpdate = kernelUpdateJob.start.bind(kernelUpdateJob);
 kernelUpdateJob.start = async options => {
@@ -1008,6 +1020,7 @@ export async function startMonitor() {
     const selected = kernelRuntime.resolve();
     if (!kernelRuntime.missing()) log(`[kernel] 使用的 Hermes 内核：${selected.root}`);
   } catch (error) { log(`[kernel] 无法确定 Hermes 内核位置：${error.message}`); }
+  void kernelUpdateJob.collect().catch(error => log(`[kernel-update][warn] 清理旧内核和旧环境后没能正常收尾：${error.message}`));
 }
 
 async function gatewayHealthy() {
@@ -1897,6 +1910,8 @@ export async function handleServe(req, server) {
 
 async function dispatchServe(req, server) {
   const url = new URL(req.url);
+  const folderPath = url.pathname.slice(BASE_PATH.length) || "/";
+  if (folderFeature.matches(folderPath)) return folderFeature.handle(req, folderPath);
   if (url.pathname === `${BASE_PATH}/open/webapp`) {
     if (req.method !== "GET") return new Response("Method Not Allowed", { status: 405 });
     // 不先探测 Python 就直接响应，新标签页不会空白：过渡页自己签发一次性票据

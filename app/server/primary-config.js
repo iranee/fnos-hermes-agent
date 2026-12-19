@@ -261,9 +261,29 @@ function runModelConfig(payload) {
   return result;
 }
 
-/** Real DATA/config.yaml + DATA/.env snapshot; no migration, defaults or VAR reads. */
+// 官方内置服务的模型名只存在 config.yaml 的 model.default，切到别的服务就被覆盖；
+// 这里记下切走前的模型名，切回时直接带上，不再要求重选。
+const lastModelsPath = () => `${P.varDir}/builtin-last-models.json`;
+
+function loadLastModels() {
+  try {
+    const value = JSON.parse(readFileSync(lastModelsPath(), "utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+
+/** Real DATA/config.yaml + DATA/.env snapshot; no migration or defaults.
+ * The only VAR read fills the remembered model of an inactive built-in service.
+ */
 export function readModelConfiguration() {
-  return runModelConfig({ action: "snapshot" });
+  const result = runModelConfig({ action: "snapshot" });
+  const last = loadLastModels();
+  for (const p of result.providers) {
+    if (p.source === "registry" && !p.is_current && !p.model && Object.hasOwn(last, p.id) && typeof last[p.id] === "string") {
+      p.model = last[p.id];
+    }
+  }
+  return result;
 }
 
 /** Resolve an explicit source/id against the real snapshot, never panel aliases or VAR state.
@@ -351,14 +371,21 @@ export async function fetchGatewayModels(provider, userAgent = "Hermes-Panel") {
  * providers: [{id, source?, changes?, api_key?}], removeProviderIds: [id],
  * model: {provider?, default?, temperature?, max_tokens?, context_length?, reasoning_effort?},
  * fallback_providers: complete raw object list. Omission preserves; api_key:"" clears.
- * Success: {ok, revision, committed, configWriteUncertain, envWriteUncertain}.
+ * Success: {ok, revision, committed, configWriteUncertain, envWriteUncertain, replacedBuiltin}.
  * Errors carry status/phase/committed/uncertainty; never retry automatically or roll back.
  */
 export function patchModelConfiguration(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw Object.assign(new TypeError("patch payload must be an object"), { status: 400, committed: [], configWriteUncertain: false, envWriteUncertain: false });
   }
-  return runModelConfig({ ...payload, action: "patch" });
+  const result = runModelConfig({ ...payload, action: "patch" });
+  const leaving = result.replacedBuiltin;
+  if (leaving && P.varDir) {
+    try {
+      atomicTextWrite(lastModelsPath(), JSON.stringify({ ...loadLastModels(), [leaving.id]: leaving.model }) + "\n");
+    } catch (e) { P.log(`[model] 记住内置服务「${leaving.id}」的模型失败：${e.message}`); }
+  }
+  return result;
 }
 
 /** 同步执行，返回 {ok:true, committed}，或抛出带 phase/committed/cleanupErrors 的错误。

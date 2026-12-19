@@ -244,7 +244,7 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       if (info(venv)) {
         previousVenv = path.join(runtimeRoot, `.recovery-previous-${token()}`);
         fs.renameSync(venv, previousVenv);
-        log(`原私有环境保留于 ${previousVenv}`);
+        log(`重建期间原私有环境暂存于 ${previousVenv}`);
       }
       rebuilding = true;
       const env = runtime.environment(selected);
@@ -272,6 +272,10 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       else runtime.assertSelection(initial);
       published = true;
       atomicJson(receiptFile, { sourcePath, ...before, launcher: selected.launcher, launcherHash: hash(selected.launcher) });
+      if (previousVenv && runtimeRoot === path.join(varDir, "runtime") && runtimeRoot !== hermesDir) {
+        try { await fs.promises.rm(previousVenv, { recursive: true, force: true }); log("新环境验收通过，已删除原私有环境"); }
+        catch (error) { log(`原私有环境没有删掉，下次清理时再删：${error.message}`); }
+      }
       return { sourcePath, version: before.version };
     } catch (error) {
       published ||= error.selectionPublished === true;
@@ -290,7 +294,7 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
         try {
           if (info(venv)) {
             const failed = path.join(runtimeRoot, `.recovery-failed-${token()}`);
-            fs.renameSync(venv, failed); log(`失败环境保留于 ${failed}`);
+            fs.renameSync(venv, failed); log(`失败环境已挪到 ${failed}，下次清理时删除`);
           }
           if (previousVenv) fs.renameSync(previousVenv, venv);
         } catch (restore) { error.message += `；私有环境恢复失败：${restore.message}，原环境位于 ${previousVenv}`; }

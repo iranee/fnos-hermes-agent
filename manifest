@@ -1,5 +1,5 @@
 appname               = hermes-agent
-version               = 1.0.3-6
+version               = 1.0.4
 install_dep_apps      = nodejs_v26
 display_name          = "Hermes Agent"
 desc                  = "Hermes Agent 开源 AI Agent，支持多平台消息网关、内置学习循环、技能系统和 MCP 扩展。通过飞牛应用中心安装，使用官方 WebApp 对话与工具审批；重装时保留已有用户数据。<br/><br/><strong>核心能力：</strong><br/>• 多模型支持：OpenAI、Anthropic、Kimi、MiniMax 等<br/>• 消息平台：微信ClawBot、QQ Bot、飞书、WhatsApp、Telegram 等<br/>• 定时任务：自然语言描述的自动化调度<br/>• 持久记忆：跨会话学习和技能进化<br/>• MCP 扩展：连接 GitHub 等外部工具<br/>• 外部访问：设置页可打开开关，让局域网内的设备访问 WebApp 和远程网关（9120 端口）；默认关闭，仅开放端口，不含反向代理和 HTTPS<br/><br/><strong>免责声明：</strong><br/>本应用仅作为服务集成工具，不对 Hermes Agent 软件本身的安全性、稳定性作任何保证。使用过程中产生的所有风险由用户自行承担。"
@@ -12,4 +12,5 @@ distributor_url       = https://github.com/iranee/fnos-hermes-agent
 desktop_uidir         = ui
 desktop_applaunchname = hermes-agent.Application
 micro_app             = true
+changelog             = "<b>应用版本：1.0.4</b><br><b>WebApp：v1.0.4</b><br><br><b>新增</b><li>适配 Hermes WebApp v1.0.4。</li><li>控制面板【设置】新增“共享文件夹”，可添加、查看和撤销授权给 Hermes 的文件夹，Hermes 可使用其中的文件夹及子目录。</li><li>在对话里可以让助手打开文件夹选择器，授权新的文件夹。</li><li>备份页可在“保存位置”选择文件夹，更换位置不迁移或删除旧数据。</li><li>控制面板新增玻璃／经典外观切换，默认玻璃。</li><li>升级或修复内核后自动清理不再使用的旧内核和旧运行环境，释放存储空间。</li><br><b>修复</b><li>官方内置模型服务切走后再切回，自动带回上次使用的模型。</li><li>修复外部访问读取超时后按钮无法恢复、慢速连接下服务状态不更新的问题。</li><li>一些其他优化。</li><br><b>提醒</b><li>升级后请按提示完成一次系统授权。</li>"
 checksum              = 

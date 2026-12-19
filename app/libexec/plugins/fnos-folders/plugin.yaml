@@ -1,0 +1,7 @@
+name: fnos-folders
+version: 0.1.0
+description: fnOS 共享目录；每轮提供最新清单，用户同意后可在原会话选择授权目录，不自动操作文件
+provides_tools:
+  - fnos_folders
+provides_hooks:
+  - pre_llm_call

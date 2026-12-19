@@ -113,9 +113,9 @@ function readDotenv(buffer) {
  * Pass the actual child cwd as baseEnv.PWD. For a new checkout/changed per-step environment, call
  * metadata.prepareEnvironment({...childBaseEnv, PWD: childCwd}) immediately before spawning it.
  * save() merges omitted fields/password and preserves the current enabled bit; it never enables by input.
- * test() probes the saved proxy even when disabled, deliberately ignoring NO_PROXY for the probe URL.
+ * test() probes a draft or the saved proxy even when disabled, deliberately ignoring NO_PROXY for the probe URL.
  * requestJson() honours enabled/NO_PROXY; only pre-request upstream connection unavailability falls back.
- * diagnose() tests the saved proxy (including when disabled); metadata.diagnose() tests the job snapshot.
+ * diagnose() tests a draft or the saved proxy (including when disabled); metadata.diagnose() tests the job snapshot.
  * diagnostics is a module-only fixture dependency, never an API option.
  */
 export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent = () => {}, diagnostics }) {
@@ -136,7 +136,17 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
   function diagnostic(state, options = {}) {
     return (diagnostics || diagnoseNetwork)(state, { signal: options.signal, onEvent: events(options.onEvent) });
   }
-  async function diagnose({ signal } = {}) { return diagnostic(load(), { signal }); }
+  function probeState(proxy) {
+    const current = load();
+    if (proxy === undefined) return current;
+    if (!proxy || typeof proxy !== "object" || Array.isArray(proxy) ||
+        !Object.hasOwn(proxy, "host") || !Object.hasOwn(proxy, "port")) {
+      throw proxyError("NP_CONFIG", "A proxy draft must include host and port");
+    }
+    // Merge only saved fields, never the enabled bit; no persistence or runtime reconfiguration.
+    return normalize(proxy, current ? Object.fromEntries(FIELDS.map(key => [key, current[key]])) : {});
+  }
+  async function diagnose({ signal, proxy } = {}) { return diagnostic(probeState(proxy), { signal }); }
 
   function load() {
     try {
@@ -428,9 +438,9 @@ export function createNetworkProxy({ appDir, dataDir, env = process.env, onEvent
       clearTimeout(timer); options.signal?.removeEventListener("abort", cancel); transport.close();
     }
   }
-  async function test({ url, download = false, timeoutMs } = {}, { signal } = {}) {
+  async function test({ url, download = false, timeoutMs, proxy } = {}, { signal } = {}) {
     if (typeof download !== "boolean") throw proxyError("NP_OPTIONS", "download must be a boolean");
-    const target = targetURL(url), state = load();
+    const target = targetURL(url), state = probeState(proxy);
     if (!state) throw proxyError("NP_NOT_CONFIGURED", "Configure a proxy before testing it");
     return runRequest(state, { signal, timeoutMs }, async transport => {
       const result = await transport.request(target, { forceProxy: true, headers: { "user-agent": "fnos-hermes-network-proxy" },

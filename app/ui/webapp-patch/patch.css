@@ -3,15 +3,6 @@
    上游 main（2026-12）有两套外观：新外观在 <html> 上写 data-shell="portal"，经典外观没有。
    文件前面的规则服务经典外观，新外观的规则集中在文件末尾。 */
 
-/* v0.23.1 backend UpdateStatusCard：后端更新在 WebApp 中停用。隐藏原状态行与
-   「立即检查 / 更新 / 查看新内容」操作区，只显示补丁写入的当前后端版本。 */
-html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] {
-  border-color: var(--ui-stroke-secondary, #6b7280) !important;
-  background: var(--ui-bg-card, transparent) !important;
-  color: var(--ui-text-primary, inherit) !important;
-}
-html[data-hermes-desktop-host="browser"] [data-fnos-update-disabled] > :not([data-fnos-update-view]) { display: none !important; }
-[data-fnos-update-view] p { margin-bottom: 0; }
 /* 命令中心「系统」页的「更新 Hermes」被拒后显示的说明（patch.js 的 showUpdateDisabledNotice），两套外观通用。 */
 [data-fnos-update-notice] {
   position: fixed;

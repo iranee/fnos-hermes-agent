@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="monitor-token" content="">
+  <meta name="folder-api-base" content="">
+  <meta name="fnos-app-name" content="hermes-agent">
+  <title>共享 · Hermes</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body class="folder-page">
+  <main class="folder-access settings" aria-labelledby="page-title">
+    <p id="preview-note" class="preview-note" hidden>独立预览，不影响当前应用</p>
+    <header class="page-header">
+      <h1 id="page-title" tabindex="-1">共享文件夹</h1>
+      <button id="refresh" type="button">刷新</button>
+    </header>
+    <p id="stale-note" class="stale-note" hidden>以下为旧信息，请刷新后再操作。</p>
+
+    <section class="panel" aria-labelledby="authorized-title">
+      <header class="section-header">
+        <div>
+          <div class="title-row">
+            <h2 id="authorized-title">fnOS 已授权文件夹</h2>
+            <p id="page-status" class="status" role="status" aria-live="polite" aria-atomic="true">正在读取设置…</p>
+          </div>
+          <p class="muted">Hermes 可以使用这里的文件夹及其子目录。</p>
+        </div>
+        <button id="main-authorize-folder" class="primary" type="button" disabled>添加授权文件夹</button>
+      </header>
+      <ul id="authorized-list" class="folder-list" aria-label="fnOS 已授权文件夹" aria-busy="true"></ul>
+      <p id="authorized-status" class="status" role="status" aria-live="polite">正在读取授权目录…</p>
+      <p class="note">在这里添加或在 Hermes 对话中授权的文件夹都会列出。撤销授权不删除文件。</p>
+    </section>
+
+    <section id="folder-backup-section" aria-label="保存位置" hidden>
+      <p id="backup-dir" class="path" aria-live="polite">尚未读取</p>
+      <div class="actions">
+        <button id="choose-backup" type="button" disabled>选择文件夹</button>
+        <button id="default-backup" type="button" disabled>使用默认位置</button>
+      </div>
+      <p id="backup-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </section>
+    <p class="note gateway-note">首次加载新的目录插件需要等到下一次 Gateway 启动；本页不会自动重启 Gateway。</p>
+    <noscript><p class="status error">请启用 JavaScript 后使用文件夹设置。</p></noscript>
+  </main>
+
+  <dialog class="folder-access" id="folder-dialog" aria-labelledby="picker-title" aria-describedby="picker-description">
+    <div class="dialog-body">
+      <h2 id="picker-title">设置备份位置</h2>
+      <p id="picker-description" class="muted">请选择可写的已授权目录。确认后，今后的备份放在所选目录的 backups 子目录。</p>
+      <div class="picker-toolbar" aria-label="目录导航">
+        <button id="picker-root" type="button">已授权目录</button>
+        <button id="picker-up" type="button" disabled>上级</button>
+        <button id="picker-refresh" type="button">刷新</button>
+      </div>
+      <p class="current-label">当前文件夹</p>
+      <p id="picker-path" class="path current-path">尚未选择文件夹</p>
+      <ul id="picker-list" class="picker-list" aria-label="子文件夹" aria-busy="false"></ul>
+      <p id="picker-empty" class="empty" hidden></p>
+      <div id="backup-preview" class="selection-note">
+        <span>选择后，今后的备份实际存放于</span>
+        <p id="selected-backup-dir" class="path">尚未选择文件夹</p>
+        <span>旧目录的数据保持不动，不会迁移或删除。</span>
+      </div>
+      <p id="picker-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <button id="authorize-folder" type="button" hidden disabled>授权其他文件夹</button>
+    </div>
+    <footer class="dialog-footer">
+      <button id="picker-cancel" type="button" autofocus>取消</button>
+      <button id="picker-confirm" class="primary" type="button" disabled>设为备份位置</button>
+    </footer>
+  </dialog>
+</body>
+</html>

@@ -3,6 +3,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -858,6 +859,16 @@ def configure_default(home):
 
 
 def execute(home, action, payload):
+    if action == "bundled-desktop-defaults":
+        try:
+            # 与 managed-web 一样按文件位置加载；runpy 不保证 server 在 sys.path 中。
+            spec = importlib.util.spec_from_file_location(
+                "fnos_bundled_plugins", Path(__file__).resolve().with_name("bundled-plugins.py"))
+            bundled = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(bundled)
+            return bundled.desktop_defaults(home)
+        except (Exception, SystemExit):
+            return []
     if action == "version":
         return runtime_version()
     if action == "listener-settings":
@@ -973,8 +984,13 @@ def main():
     parser.add_argument("--home", required=True)
     parser.add_argument("action", choices=["version", "check", "configure", "configure-default", "idle", "settings", "status", "launch",
                                             "listener-settings", "configure-ports", "listener-status",
-                                            "external-settings", "external-configure"])
+                                            "external-settings", "external-configure", "bundled-desktop-defaults"])
     args = parser.parse_args()
+    if args.action == "bundled-desktop-defaults":
+        # 必须验证调用方原始 home/env；不先覆盖 HERMES_HOME 或从 .env 补齐身份。
+        result = execute(Path(args.home), args.action, {})
+        print(json.dumps({"ok": True, "result": result}))
+        return 0
     home = Path(args.home).resolve()
     os.environ["HERMES_HOME"] = str(home)
     try:

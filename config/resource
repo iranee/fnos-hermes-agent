@@ -1,4 +1,9 @@
 {
+    "api-scope": [
+        "trim.file.sharedAccess",
+        "trim.file.userAccess",
+        "trim.file.userAcl"
+    ],
     "data-share": {
         "shares": [
             {

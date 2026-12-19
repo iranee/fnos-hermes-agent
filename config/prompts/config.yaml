@@ -1,9 +1,10 @@
-_config_version: 58
+_config_version: 59
 database:
   journal_mode: wal
 runtime:
   nofile_soft_limit: 4096
   malloc_arena_max: 4
+  disk_reserve_mb: 16
 attachments:
   storage: hermes-home
 plugins:

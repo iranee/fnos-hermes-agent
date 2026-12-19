@@ -39,7 +39,7 @@ MAX_UNPACKED = 8 * 1024**3
 MAX_MEMBERS = 150000
 PRODUCTION = ("manifest", "ICON.PNG", "ICON_256.PNG", "LICENSE", "cmd", "wizard",
               "config/privilege", "config/resource", "config/bootstrap", "config/prompts",
-              "app/bin", "app/ui", "app/server", "app/tui", "app/lib")
+              "app/bin", "app/ui", "app/server", "app/libexec/plugins/fnos-folders", "app/tui", "app/lib")
 MIN_FULL_VERSION = "0.0.0"
 PACKAGE_MODES = ("full", "upgrade")
 PACKAGE_MARKER = "app/config/bootstrap/package-mode.env"

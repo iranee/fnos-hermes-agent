@@ -182,6 +182,11 @@
     .nav-item svg{width:18px;height:18px;flex-shrink:0}
     .nav-label{font-size:13px;font-weight:500}
     .nav-item:disabled{opacity:.5;cursor:wait;background:transparent}
+    .nav-more[aria-expanded="true"]:not(.active){background:var(--bg3)}
+    .nav-more-pop{position:fixed;z-index:20;display:flex;flex-direction:column;gap:4px;width:184px;max-width:calc(100vw - 16px);padding:4px;overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg2);box-shadow:var(--shadow-lg)}
+    .nav-more-pop .nav-item{width:100%;min-width:0;height:44px;flex:none;flex-direction:row;justify-content:flex-start;gap:10px;padding:0 12px}
+    .nav-more-pop .nav-label{font-size:13px;white-space:normal;overflow-wrap:anywhere}
+    .nav-more[hidden],.nav-more-pop[hidden]{display:none}
     /* 红点跟在文字后面：负外边距抵掉按钮的 10px 间距，只留 2px；圆心对齐文字顶边。 */
     .nav-dot{flex-shrink:0;align-self:flex-start;width:6px;height:6px;margin:10px 0 0 -8px;border-radius:50%;background:var(--red);pointer-events:none}
     .nav-dot[hidden]{display:none}
@@ -550,13 +555,16 @@
     .svc-d-item{display:flex;align-items:center;gap:4px}
     .svc-d-label{font-weight:400}
     .svc-d-val{color:var(--text2);font-weight:600}
-    #kernelEnvReady{display:inline-flex;align-self:center;width:20px;height:20px;flex:0 0 20px;color:var(--green);border-radius:50%}
+    #kernelEnvReady{display:inline-flex;align-self:center;width:20px;height:20px;flex:0 0 20px;color:var(--green);border-radius:50%;padding:0;border:0;background:none;cursor:help}
     #kernelEnvReady[hidden]{display:none}
     #kernelEnvReady:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    #kernelEnvReadyTip{position:fixed;z-index:9999;width:max-content;max-width:calc(100vw - 16px);padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg2);color:var(--text);box-shadow:var(--shadow);font:12px/1.5 var(--font);white-space:normal;overflow-wrap:anywhere;pointer-events:none}
+    #kernelEnvReadyTip[hidden]{display:none}
     .svc-state{margin-left:auto;display:inline-flex;align-items:center;gap:6px}
     .svc-status{display:flex;align-items:center;gap:6px;font-size:11px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     .svc-status.off{color:var(--text3)}
     .svc-status.on{color:var(--green)}
+    .svc-status.pending{color:var(--accent);font-weight:500}
     .svc-status.warn{color:var(--orange,#e67e22);font-size:10px}
 
 
@@ -795,8 +803,8 @@
         border-right:none; border-bottom:none; border-top:1px solid var(--border);
       }
       .sidebar .sidebar-window{display:none}
-      .nav-items{flex-direction:row;gap:2px;flex:1;justify-content:center;width:100%;padding:0;overflow-x:auto}
-      .nav-item{width:auto;flex:1 0 44px;min-width:44px;flex-direction:column;justify-content:center;gap:2px;padding:3px 2px;height:48px;color:var(--text2);transition:background-color .15s,color .15s}
+      .nav-items{flex-direction:row;gap:2px;flex:1;justify-content:center;width:100%;min-width:0;padding:0;overflow:visible}
+      .nav-item{width:auto;flex:1 1 0;min-width:44px;flex-direction:column;justify-content:center;gap:2px;padding:3px 2px;height:48px;color:var(--text2);transition:background-color .15s,color .15s}
       .nav-item.active{color:var(--blue)}
       .nav-item:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
       .nav-item svg{width:20px;height:20px}
@@ -876,7 +884,13 @@
     .backup-stats>div+div{border-left:1px solid var(--border-subtle)}
     .backup-stats dt{font-size:12px;color:var(--text2)}
     .backup-stats dd{margin-top:3px;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
-    .backup-stats #backupDir{font-size:12px;font-weight:400}
+    #backupFolderSettings{font-weight:400}
+    #backupFolderSettings #backup-dir{font-size:12px}
+    #backupFolderSettings .actions{margin-top:6px}
+    #backupFolderSettings .actions button{min-height:28px;padding:3px 9px;border-radius:7px;background:var(--bg3);font-size:12px;line-height:18px;white-space:nowrap}
+    #backupFolderSettings .actions button:hover:not(:disabled){border-color:var(--border2);background:var(--bg1)}
+    @media(max-width:600px),(pointer:coarse){#backupFolderSettings .actions button{min-height:44px}}
+    #backupFolderSettings .status:empty{display:none}
     .backup-alerts{padding:0 12px}
     .backup-alerts:has(>:not(:empty)){padding-bottom:10px}
     #backupGate{color:var(--orange)}
@@ -949,7 +963,7 @@
     .backup-select{display:flex;gap:10px;flex:1;min-width:0;cursor:pointer}
     #backupEditActions{justify-content:center;margin-top:0;margin-bottom:12px}
     #backupDeleteResult{white-space:pre-wrap;overflow-wrap:anywhere}
-    @media(max-width:600px){.backup-stats{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.backup-stats>div:last-child{grid-column:1/-1;border-left:0;border-top:1px solid var(--border-subtle)}}
+    @media(max-width:820px){.backup-stats{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.backup-stats>div:last-child{grid-column:1/-1;border-left:0;border-top:1px solid var(--border-subtle)}}
     .backup-file{min-width:0;flex:1;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
     .backup-file-name{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:13px;font-weight:600;min-width:0}
     .backup-file-id{font-size:12px;font-weight:400;color:var(--text2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
@@ -1012,7 +1026,6 @@
     .backup-content-count{color:var(--text2);white-space:nowrap;font-variant-numeric:tabular-nums}
     .backup-content-desc{grid-column:1/-1;font-size:12px;color:var(--text2)}
     @media(max-width:600px){
-      .nav-items:has([data-view="backup"]){justify-content:flex-start}
       #backupList{max-height:296px}
       .backup-facts{grid-template-columns:1fr;gap:3px}
       .backup-facts dd{margin-bottom:8px}
@@ -1054,7 +1067,186 @@
       .ch-restart-notice .btn{flex:1;justify-content:center}
       .ch-restart-notice .ch-rn-close{position:absolute;top:4px;right:4px;padding:8px 10px}
     }
+  body[data-panel-look="glass"]{
+  --bg0:#eef2f6;--bg1:rgba(255,255,255,.46);--bg2:rgba(255,255,255,.62);--bg3:rgba(255,255,255,.48);
+  --text:#12151a;--text2:#454b55;--text3:#606773;
+  --accent:#1961bc;--accent-h:#1556a8;--accent-bg:rgba(0,102,204,.10);--accent-border:rgba(0,102,204,.24);
+  --blue:#0056b3;--blue-bg:rgba(0,102,204,.10);
+  --border:rgba(15,23,42,.10);--border2:rgba(15,23,42,.18);--border-subtle:rgba(15,23,42,.08);
+  --radius:14px;--radius-sm:9px;--radius-lg:18px;
+  --panel-nav:rgba(250,252,255,.74);--panel-sheet:rgba(255,255,255,.90);--panel-rim:rgba(255,255,255,.78);
+  --panel-sheen:rgba(255,255,255,.22);--panel-overlay:rgba(15,19,26,.32);
+  --panel-mesh:radial-gradient(ellipse at 86% 16%,rgba(96,165,250,.38),transparent 46%),radial-gradient(ellipse at 12% 72%,rgba(251,176,124,.30),transparent 44%),radial-gradient(ellipse at 24% 26%,rgba(110,212,190,.24),transparent 48%),radial-gradient(ellipse at 82% 80%,rgba(132,182,250,.24),transparent 48%);
+  --shadow:0 6px 24px -8px rgba(15,23,42,.09),0 1px 2px rgba(15,23,42,.03);
+  --shadow-lg:0 14px 36px -8px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.06);
+}
+body[data-panel-look="glass"][theme-mode="dark"]{
+  --bg0:#0f131a;--bg1:rgba(255,255,255,.065);--bg2:rgba(24,29,39,.64);--bg3:rgba(255,255,255,.07);
+  --text:#f2f4f8;--text2:#a8b0be;--text3:#8e97a6;
+  --accent:#63adff;--accent-h:#8fc5ff;--accent-bg:rgba(47,129,247,.16);--accent-border:rgba(47,129,247,.32);
+  --blue:#63adff;--blue-bg:rgba(47,129,247,.16);
+  --border:rgba(255,255,255,.12);--border2:rgba(255,255,255,.20);--border-subtle:rgba(255,255,255,.09);
+  --panel-nav:rgba(20,25,34,.80);--panel-sheet:rgba(28,33,44,.94);--panel-rim:rgba(255,255,255,.16);
+  --panel-sheen:rgba(255,255,255,.055);--panel-overlay:rgba(0,0,0,.52);
+  --panel-mesh:radial-gradient(ellipse at 86% 16%,rgba(45,112,238,.30),transparent 46%),radial-gradient(ellipse at 12% 72%,rgba(214,114,58,.22),transparent 44%),radial-gradient(ellipse at 24% 26%,rgba(20,148,132,.24),transparent 48%),radial-gradient(ellipse at 82% 80%,rgba(52,108,212,.22),transparent 48%);
+  --shadow:0 8px 26px -8px rgba(0,0,0,.40),0 1px 2px rgba(0,0,0,.20);
+  --shadow-lg:0 14px 36px -8px rgba(0,0,0,.60),0 3px 10px rgba(0,0,0,.30);
+}
+body[data-panel-look="glass"]::before{content:"";position:fixed;inset:0;pointer-events:none;background:var(--panel-mesh);z-index:0}
+body[data-panel-look="glass"] .app-layout{position:relative;z-index:1;background:transparent}
+body[data-panel-look="glass"] .main:not(.embed){background:transparent}
+body[data-panel-look="glass"] :is(.card,.sidebar,.nav-more-pop,.model-options,.ui-notice){
+  background:linear-gradient(180deg,var(--panel-sheen),transparent 45%),var(--bg2);
+  -webkit-backdrop-filter:blur(22px) saturate(150%);backdrop-filter:blur(22px) saturate(150%);
+}
+body[data-panel-look="glass"] .card{position:relative;box-shadow:var(--shadow);border-color:var(--border-subtle)}
+body[data-panel-look="glass"] .card::before{content:"";position:absolute;inset:0;z-index:1;border:1px solid var(--panel-rim);border-radius:inherit;pointer-events:none}
+body[data-panel-look="glass"] :is(.svc,.ch-card,.provider-card){background:var(--bg1);box-shadow:inset 0 1px 0 var(--panel-rim);border-radius:12px}
+body[data-panel-look="glass"] .card-head{background:transparent}
+body[data-panel-look="glass"] .sidebar{background:var(--panel-nav);box-shadow:0 -1px 0 var(--border)}
+body[data-panel-look="glass"] .nav-more-pop,body[data-panel-look="glass"] .model-options{background:var(--panel-sheet);box-shadow:var(--shadow-lg)}
+body[data-panel-look="glass"] :is(.modal,#channelModal>div){background:linear-gradient(180deg,var(--panel-sheen),transparent 40%),var(--panel-sheet)!important;box-shadow:var(--shadow-lg);border-radius:18px}
+body[data-panel-look="glass"] :is(.modal-overlay,#channelModal){background:var(--panel-overlay)!important;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+body[data-panel-look="glass"] #backupConfirmDialog::backdrop{background:var(--panel-overlay)}
+body[data-panel-look="glass"] .tb-rocker{background:var(--bg1);box-shadow:inset 0 0 0 1px var(--border)}
+.panel-look-toggle{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:32px;padding:0 9px;border:1px solid var(--border);border-radius:9px;background:var(--bg1);color:var(--text2);font:500 12px var(--font);cursor:pointer;white-space:nowrap}
+.panel-look-toggle[aria-pressed="true"]{color:var(--blue);border-color:var(--accent-border);background:var(--accent-bg)}
+.panel-look-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.app-layout{min-height:0}
+.main:not(.embed){overscroll-behavior-y:contain;scroll-padding-block:20px;-webkit-overflow-scrolling:touch}
+:is(.modal,.modal-body,#channelModal>div,.model-options,.nav-more-pop){overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;scroll-padding-block:20px}
+.modal-overlay{height:100dvh}
+.modal-overlay,#channelModal{box-sizing:border-box}
+#loading{height:100dvh}
+@media(max-width:600px){
+  body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
+  body textarea,body select,body [contenteditable="true"]{font-size:16px!important;scroll-margin-block:20px}
+  body :is(.form-group input,.form-group select,.upd-field input,.upd-field select){min-height:44px}
+  body .main:not(.embed){padding:12px max(12px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+  body .app-layout{position:fixed;top:var(--panel-vv-top,0px);left:0;width:100%;height:var(--panel-vv-height,100dvh)}
+  .main{min-height:0}
+  .sidebar{transition:none}
+  html[data-panel-keyboard="true"] .sidebar{display:none}
+  .modal-overlay,#channelModal{top:var(--panel-vv-top,0px)!important;bottom:auto!important;height:var(--panel-vv-height,100dvh)!important;width:100%;padding:12px!important;align-items:center!important}
+  #providerModal .modal,.modal-overlay>.modal{max-height:100%;max-width:100%;width:480px;overflow:hidden;display:flex;flex-direction:column}
+  .modal-overlay .modal-body{min-height:0;overflow-y:auto}
+  #channelModal>div{max-height:100%!important;display:flex;flex-direction:column;overflow:hidden!important}
+  #chModalBody{min-height:0;overflow-y:auto}
+  .modal-head,.ch-modal-head,.modal-foot,.ch-modal-foot{flex-shrink:0}
+  #backupConfirmDialog{max-height:calc(var(--panel-vv-height,100dvh) - 24px);max-width:calc(100% - 24px)}
+  .modal-close{min-width:44px;min-height:44px}
+  .panel-look-toggle{min-height:44px;padding:0 8px}
+  .service-status-actions{gap:6px;flex-wrap:wrap}
+  .service-status-head{flex-wrap:wrap}
+  body[data-panel-look="glass"] .card{margin-bottom:12px}
+  body[data-panel-look="glass"] .card-head{padding-block:10px}
+  body[data-panel-look="glass"] .nav-item.active{background:transparent;font-weight:600}
+  body[data-panel-look="glass"] .nav-item:hover:not(.active){background:transparent;color:var(--text2)}
+  body[data-panel-look="glass"] .nav-item:active{opacity:.65}
+  body[data-panel-look="glass"] .sidebar{border-top:.5px solid var(--border2)}
+}
+@keyframes panel-sheet-in{from{opacity:.4;translate:0 8px}to{opacity:1;translate:0 0}}
+@media(prefers-reduced-motion:no-preference){
+  body[data-panel-look="glass"] .modal-overlay.show>.modal,
+  body[data-panel-look="glass"] #backupConfirmDialog[open]{animation:panel-sheet-in .18s cubic-bezier(.22,1,.36,1)}
+}
+@media(prefers-reduced-motion:reduce){.panel-look-toggle{transition:none}}
+@media(prefers-contrast:more){body[data-panel-look="glass"]{--bg2:var(--panel-sheet);--border:var(--border2)}}
+@media(prefers-reduced-transparency:reduce){body[data-panel-look="glass"]{--bg2:var(--panel-sheet);--panel-nav:var(--panel-sheet)}}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  body[data-panel-look="glass"]{--bg2:var(--panel-sheet);--panel-nav:var(--panel-sheet)}
+}
+
+body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button:not(.browse-folder){
+  -webkit-appearance:none;appearance:none;display:inline-flex;align-items:center;justify-content:center;
+  gap:6px;min-height:36px;padding:7px 12px;border:1px solid var(--border);border-radius:10px;
+  background:var(--bg1);color:var(--text2);font:500 13px/20px var(--font);white-space:nowrap;
+  box-shadow:inset 0 1px 0 var(--panel-rim),0 1px 2px rgba(15,23,42,.025);
+  transition:background .15s,border-color .15s,color .15s;touch-action:manipulation;
+}
+body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button.primary{
+  background:var(--accent-bg);border-color:var(--accent-border);color:var(--blue);font-weight:600;
+}
+body[data-panel-look="glass"] #sharedFolders .revoke-folder{
+  background:transparent;border-color:var(--border-subtle);color:var(--text2);box-shadow:none;
+}
+body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button:not(.browse-folder):disabled{
+  opacity:.45;cursor:not-allowed;box-shadow:none;
+}
+body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button:not(.browse-folder):focus-visible{
+  outline:2px solid var(--accent);outline-offset:3px;
+}
+@media(hover:hover){
+  body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button:not(.browse-folder):not(:disabled):hover{
+    background:var(--bg-hover);border-color:var(--border2);color:var(--text);
+  }
+  body[data-panel-look="glass"] #sharedFolders .revoke-folder:not(:disabled):hover{
+    background:var(--danger-bg);border-color:var(--danger-border);color:var(--danger-text);
+  }
+  body[data-panel-look="glass"] :is(#sharedFolders,#folder-dialog) button.primary:not(:disabled):hover{
+    background:var(--accent-bg);border-color:var(--accent);color:var(--blue);
+  }
+}
+body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button:not(.browse-folder):not(:disabled):active{
+  background:var(--bg-hover);box-shadow:inset 0 1px 3px rgba(15,23,42,.08);
+}
+body[data-panel-look="glass"] #sharedFolders .section-header{align-items:center;gap:12px}
+body[data-panel-look="glass"] #sharedFolders .folder-row{gap:12px;padding-block:10px}
+body[data-panel-look="glass"] #sharedFolders .folder-info{flex:1;min-width:0;flex-basis:auto}
+body[data-panel-look="glass"] #sharedFolders .revoke-folder{flex:0 0 auto}
+body[data-panel-look="glass"] #folder-dialog{background:var(--panel-sheet);border-radius:18px;color:var(--text);box-shadow:var(--shadow-lg)}
+body[data-panel-look="glass"] #folder-dialog::backdrop{background:var(--panel-overlay);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+body[data-panel-look="glass"] #folder-dialog .dialog-footer button{flex:0 1 112px;min-width:0;height:auto}
+@media(max-width:600px),(pointer:coarse){
+  body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button:not(.browse-folder){min-height:44px;padding:10px 12px}
+  body[data-panel-look="glass"] #sharedFolders .folder-row{flex-wrap:nowrap;align-items:center}
+}
+@media(prefers-reduced-motion:reduce){
+  body[data-panel-look="glass"] :is(#sharedFolders,#backupFolderSettings,#folder-dialog) button{transition:none}
+}
+
+body #themeRocker #panelLookToggle{min-width:0;min-height:32px;height:32px;padding:0;margin-left:4px;border:0;border-left:1px solid var(--border);border-radius:0;background:transparent;box-shadow:none}
+@media(max-width:600px){
+  body #themeRocker #panelLookToggle{height:44px;min-height:44px}
+  html[data-panel-keyboard="true"] #folder-dialog{position:fixed;top:calc(var(--panel-vv-top,0px) + 12px);bottom:auto;margin:0 auto;max-height:calc(var(--panel-vv-height,100dvh) - 24px)}
+}
+body #themeRocker #panelLookToggle[aria-pressed=true]{color:var(--accent)}
+body[data-panel-look="glass"] #sharedFolders #refresh,
+body[data-panel-look="glass"] #folder-dialog #picker-refresh{min-height:28px;height:28px;padding:3px 9px;font-size:12px;line-height:20px;min-width:56px;box-shadow:none}
+body[data-panel-look="glass"] :is(#choose-backup,#picker-confirm){background:var(--accent)!important;color:var(--text-inverse)!important;border-color:var(--accent)!important;box-shadow:none!important}
+body[data-panel-look="glass"] #folder-dialog{width:min(560px,calc(100% - 24px));max-height:calc(var(--panel-vv-height,100dvh) - 24px);overflow:hidden}
+body[data-panel-look="glass"] #folder-dialog .dialog-body{padding:20px;overscroll-behavior:contain;scrollbar-gutter:stable}
+body[data-panel-look="glass"] #folder-dialog h2{font-size:18px;font-weight:600;line-height:1.5;margin-bottom:6px}
+body[data-panel-look="glass"] #folder-dialog .muted{font-size:13px;line-height:1.6;color:var(--text2)}
+body[data-panel-look="glass"] #folder-dialog .picker-toolbar{gap:6px;margin:16px 0}
+body[data-panel-look="glass"] #folder-dialog .current-path{padding:10px 12px;background:var(--bg1);border:1px solid var(--border-subtle);border-radius:10px;font:12px/1.6 var(--font-mono);margin:6px 0 12px}
+body[data-panel-look="glass"] #folder-dialog .picker-list{border:1px solid var(--border-subtle);border-radius:12px;overflow:hidden;background:var(--bg1)}
+body[data-panel-look="glass"] #folder-dialog .picker-list li:last-child{border-bottom:0}
+body[data-panel-look="glass"] #folder-dialog .browse-folder{background:transparent;padding:12px 14px;min-height:52px;color:var(--text)}
+body[data-panel-look="glass"] #folder-dialog .browse-folder .path{font-size:12px;margin-top:2px;color:var(--text2)}
+body[data-panel-look="glass"] #folder-dialog .dialog-footer{padding:12px 20px;background:var(--bg1);gap:8px}
+body[data-panel-look="glass"] #folder-dialog .selection-note{background:var(--accent-bg);border:1px solid var(--accent-border);border-radius:12px}
+body :is(#sharedFolders,#folder-dialog) .status:empty{display:block}
+body #folder-dialog #picker-status{min-height:24px;margin:8px 0}
+body #sharedFolders #authorized-status{min-height:24px;margin:8px 0}
+@media(max-width:600px){body[data-panel-look="glass"] #folder-dialog .dialog-body{padding:16px}body[data-panel-look="glass"] #folder-dialog .dialog-footer{padding:12px 16px}}
+
+body[data-panel-look="glass"] #folder-dialog .picker-toolbar button{min-height:36px;height:36px;padding:7px 10px;font-size:12px;line-height:20px;border-radius:10px;flex:1;min-width:0}
+body[data-panel-look="glass"] #sharedFolders .section-header{flex-wrap:wrap}
+body[data-panel-look="glass"] #sharedFolders #main-authorize-folder{background:var(--accent);color:var(--text-inverse);border-color:var(--accent);font-weight:600}
+body[data-panel-look="glass"] #folder-dialog .dialog-footer button{flex:1;min-width:0;max-width:180px}
+body[data-panel-look="glass"] #folder-dialog .browse-folder .folder-name{display:flex;justify-content:space-between;font-weight:600}
+@media(max-width:600px),(pointer:coarse){body[data-panel-look="glass"] #folder-dialog .picker-toolbar button{min-height:44px;height:44px}}
+
+body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-height:36px;padding:7px 10px}
+@media(max-width:600px),(pointer:coarse){body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:44px;min-height:44px}}
+
+body[data-panel-look="glass"] #qqGroupPop{background:var(--bg0)}
+#appVersionCard #panelLookToggle{width:32px}
+@media(max-width:600px){#appVersionCard #panelLookToggle{width:44px}}
   </style>
+  <link rel="stylesheet" href="folders/style.css">
+  <script type="module" src="folders/panel.js"></script>
 </head>
 <body>
 
@@ -1099,7 +1291,12 @@
         <span class="nav-label">更新</span>
         <span class="nav-dot" id="navUpdateDot" aria-hidden="true" hidden></span>
       </button>
+      <button type="button" class="nav-item nav-more" id="navMore" aria-label="更多导航" aria-expanded="false" aria-controls="navMorePop" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+        <span class="nav-label">更多</span>
+      </button>
     </div>
+    <div class="nav-more-pop" id="navMorePop" hidden></div>
     <a class="nav-item sidebar-window" id="panelOpen" href="./" target="_blank" rel="noopener noreferrer" aria-label="在新标签页打开控制面板" title="在新标签页打开控制面板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9"/><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/></svg><span class="nav-label">新标签页</span></a>
   </nav>
 
@@ -1138,7 +1335,7 @@
                   <div class="svc-d-item"><span class="svc-d-label">PID</span><span class="svc-d-val" id="pidGw">--</span></div>
                   <div class="svc-d-item"><span class="svc-d-label">Port</span><span class="svc-d-val" id="portGw">8642</span></div>
                   <span class="svc-state">
-                    <span class="svc-status off" id="gwStatus">未启动</span>
+                    <span class="svc-status off" id="gwStatus" role="status">读取中</span>
                   </span>
                 </div>
               </div>
@@ -1168,7 +1365,7 @@
                   <div class="svc-d-item"><span class="svc-d-label">PID</span><span class="svc-d-val" id="pidWebapp">--</span></div>
                   <div class="svc-d-item"><span class="svc-d-label">Port</span><span class="svc-d-val" id="portWebapp">9120</span></div>
                   <span class="svc-state">
-                    <span class="svc-status off" id="webappToggleLabel">未启动</span>
+                    <span class="svc-status off" id="webappToggleLabel" role="status">读取中</span>
                     <span class="external-access-indicator" id="externalAccessWebapp" hidden role="img" aria-label="外部访问已开启，其他设备可以打开 WebApp；公网访问需另行配置" title="外部访问已开启，其他设备可以打开 WebApp；公网访问需另行配置">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5c4 2 10 2 14 0M5 17.5c4-2 10-2 14 0"/></svg>
                     </span>
@@ -1328,6 +1525,10 @@
             </div>
           </div>
         </div>
+        <section class="card folder-access" id="sharedFolders" aria-label="共享文件夹">
+          <div class="card-head compact-card-head"><span class="card-title">共享文件夹</span></div>
+          <div class="card-body"><p role="status">正在读取文件夹设置…</p></div>
+        </section>
       </div>
     </div>
 
@@ -1356,10 +1557,10 @@
                 <div id="updProxyPasswordNote" hidden>留空保留；清空需保存。</div>
                 <p id="updProxyAddressNote" hidden>完整地址优先；IPv6 端口用 [::1]:1080。SOCKS5h 由代理解析域名。</p>
                 <details id="updProxyTests">
-                  <summary title="使用已保存代理，无需启用；不使用 NO_PROXY、不跟随重定向">高级自定义测试</summary>
+                  <summary title="测试当前输入，无需保存或启用；不使用 NO_PROXY、不跟随重定向">高级自定义测试</summary>
                   <div class="proxy-test-group">
                     <label class="upd-field">测试地址<input id="updProxyUrl" type="url" autocomplete="off" spellcheck="false" value="https://nodejs.org/dist/index.json"></label>
-                    <button class="btn" id="updProxyTest" type="button" onclick="testUpdateProxy()" title="测试已保存代理，无需启用" disabled>测试</button>
+                    <button class="btn" id="updProxyTest" type="button" onclick="testUpdateProxy()" title="测试当前输入，无需保存或启用" disabled>测试</button>
                     <label class="upd-check" title="上限 8 MB / 15 秒，仅代表当前资源"><input id="updProxyDownload" type="checkbox">下载测速</label>
                   </div>
                 </details>
@@ -1477,11 +1678,11 @@
                   <span class="qq-group-label">QQ群</span>
                 </button>
                 <div class="qq-group-pop" id="qqGroupPop" onmouseenter="qqGroupPopEnter()" onmouseleave="qqGroupPopLeave()">
-                  <img src="scripts/qq_group.webp" alt="QQ 交流群二维码">
+                  <img src="scripts/qq_group.webp" alt="QQ 交流群二维码" width="180" height="210" onload="if(typeof positionQQGroupPop==='function')positionQQGroupPop()">
                   <div class="qq-group-cap">扫码加入 QQ 交流群</div>
                 </div>
               </span>
-            <div class="tb-rocker" id="themeRocker">
+            <div class="tb-rocker" id="themeRocker" role="group" aria-label="页面明暗与外观">
               <!-- 移动至最左：仅显示 Logo -->
               <a href="https://github.com/iranee/fnos-hermes-agent" target="_blank" rel="noopener noreferrer" title="GitHub Repository" class="rocker-gh"><svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
               <div class="tb-rocker-thumb" id="themeRockerThumb"></div>
@@ -1493,6 +1694,9 @@
               </button>
               <button type="button" data-theme-btn="system" title="跟随系统" onclick="setThemeMode('system')">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </button>
+              <button type="button" class="panel-look-toggle" id="panelLookToggle" aria-label="关闭磨砂玻璃主题" aria-pressed="true" title="关闭磨砂玻璃主题">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
               </button>
             </div>
             </div>
@@ -1613,7 +1817,7 @@
           <dl class="backup-stats">
             <div><dt>已有备份</dt><dd id="backupCount">待检测</dd></div>
             <div><dt>占用空间</dt><dd id="backupTotalSize">待检测</dd></div>
-            <div><dt>保存位置</dt><dd id="backupDir">待检测</dd></div>
+            <div><dt id="backupLocationTitle">保存位置</dt><dd class="folder-access" id="backupFolderSettings"><p role="status">正在读取备份位置…</p></dd></div>
           </dl>
           <div class="backup-alerts">
             <p class="upd-note" id="backupRuntimeReason"></p>
@@ -1898,7 +2102,7 @@
     if (thumb && activeBtn && activeBtn.offsetWidth > 0) {
       thumb.style.width = activeBtn.offsetWidth + 'px';
       thumb.style.height = activeBtn.offsetHeight + 'px';
-      thumb.style.transform = 'translateX(' + (activeBtn.offsetLeft - 3) + 'px)';
+      thumb.style.transform = 'translate(' + (activeBtn.offsetLeft - 3) + 'px,' + (activeBtn.offsetTop - 3) + 'px)';
     }
   }
   applyThemeMode();
@@ -1998,8 +2202,112 @@
     var dot = document.getElementById('navUpdateDot');
     if (dot) dot.hidden = !on;
   }
+  // ─── 手机导航：复用原按钮，桌面按占位恢复 ───
+  function bindMobileNav(){
+    var items = document.querySelector('.nav-items');
+    var more = document.getElementById('navMore'), pop = document.getElementById('navMorePop');
+    var mobile = window.matchMedia('(max-width:600px)'), narrow = window.matchMedia('(max-width:420px)');
+    var mode = null;
+    var entries = Array.from(items.querySelectorAll('.nav-item[data-view]')).map(function(button){
+      var slot = document.createComment('nav:' + button.dataset.view);
+      items.insertBefore(slot, button);
+      return { button: button, slot: slot };
+    });
+    // 脱离 app-layout 的 overflow:hidden；Tab 边界在下方衔接回原导航位置。
+    document.body.appendChild(pop);
+    function syncActive(){
+      var selected = pop.querySelector('.nav-item.active');
+      more.classList.toggle('active', !!selected);
+      more.setAttribute('aria-label', selected ? '更多导航（当前：' + selected.querySelector('.nav-label').textContent + '）' : '更多导航');
+    }
+    function close(returnFocus){
+      if(returnFocus && !more.hidden) more.focus({ preventScroll: true });
+      pop.hidden = true;
+      more.setAttribute('aria-expanded', 'false');
+    }
+    function place(){
+      if(pop.hidden) return;
+      var viewport = window.visualViewport, rect = more.getBoundingClientRect();
+      var left = viewport ? viewport.offsetLeft : 0, top = viewport ? viewport.offsetTop : 0;
+      var width = viewport ? viewport.width : document.documentElement.clientWidth || window.innerWidth;
+      var height = viewport ? viewport.height : window.innerHeight;
+      var bottom = Math.min(rect.top - 8, top + height - 8);
+      pop.style.maxWidth = Math.max(0, width - 16) + 'px';
+      pop.style.maxHeight = Math.max(0, bottom - top - 8) + 'px';
+      pop.style.left = Math.max(left + 8, Math.min(rect.right - pop.offsetWidth, left + width - pop.offsetWidth - 8)) + 'px';
+      pop.style.top = Math.max(top + 8, bottom - pop.offsetHeight) + 'px';
+    }
+    function layout(){
+      var next = mobile.matches ? (narrow.matches ? 4 : 5) : 0;
+      if(next === mode){ place(); return; }
+      var focused = document.activeElement;
+      close(false);
+      more.hidden = !next;
+      entries.forEach(function(entry){
+        var view = entry.button.dataset.view;
+        var overflow = next && (view === 'backup' || view === 'update' || (view === 'settings' && next === 4));
+        if(overflow) pop.appendChild(entry.button);
+        else if(entry.button.parentNode !== items) items.insertBefore(entry.button, entry.slot.nextSibling);
+      });
+      mode = next;
+      syncActive();
+      if(pop.contains(focused)) more.focus({ preventScroll: true });
+      else if(focused === more && more.hidden){
+        var target = items.querySelector('.nav-item.active:not(:disabled)') || items.querySelector('.nav-item[data-view]:not(:disabled)');
+        if(target) target.focus({ preventScroll: true });
+      } else if(entries.some(function(entry){ return entry.button === focused; })) focused.focus({ preventScroll: true });
+    }
+    more.addEventListener('click', function(){
+      if(more.hidden) return;
+      if(!pop.hidden){ close(pop.contains(document.activeElement)); return; }
+      pop.hidden = false;
+      more.setAttribute('aria-expanded', 'true');
+      place();
+    });
+    function outside(event){
+      if(!pop.hidden && !more.contains(event.target) && !pop.contains(event.target)) close(pop.contains(document.activeElement));
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outside, true);
+    document.addEventListener('focusin', function(event){
+      if(!pop.hidden && !more.contains(event.target) && !pop.contains(event.target)) close(false);
+    });
+    document.addEventListener('keydown', function(event){
+      if(pop.hidden) return;
+      var focused = document.activeElement;
+      if(event.key === 'Escape'){
+        event.preventDefault();
+        close(focused === more || pop.contains(focused));
+      } else if(event.key === 'Tab'){
+        var buttons = pop.querySelectorAll('button:not(:disabled):not([hidden])');
+        if(focused === more && !event.shiftKey && buttons.length){
+          event.preventDefault(); buttons[0].focus();
+        } else if(focused === buttons[0] && event.shiftKey){
+          event.preventDefault(); more.focus();
+        } else if(focused === buttons[buttons.length - 1] && !event.shiftKey){
+          // 不拦截默认 Tab：从触发器继续前往主内容，不形成焦点陷阱。
+          close(true);
+        } else if(focused === more) close(false);
+      }
+    });
+    document.addEventListener('hermes:view', function(){ close(pop.contains(document.activeElement)); syncActive(); });
+    // iframe 内点击不向父文档冒泡；窗口失焦时只收起，不能抢走对话焦点。
+    window.addEventListener('blur', function(){ close(false); });
+    mobile.addEventListener('change', layout);
+    narrow.addEventListener('change', layout);
+    window.addEventListener('resize', layout);
+    if(window.visualViewport){
+      window.visualViewport.addEventListener('resize', place);
+      window.visualViewport.addEventListener('scroll', place);
+    }
+    layout();
+  }
+  bindMobileNav();
+
   // ─── 视图切换 ───
   window.switchView = function(view){
+    if(view === 'shared') view = 'settings';
+    if(['overview', 'webapp', 'models', 'proxy', 'settings', 'backup', 'update'].indexOf(view) === -1) view = 'overview';
     // 切换视图时关闭仍打开的「添加/编辑模型」弹窗，避免手机端切到概览/更新后弹窗仍浮在页面上
     var _pm = document.getElementById('providerModal');
     if(_pm) _pm.classList.remove('show');
@@ -2031,6 +2339,7 @@
     if(typeof backupView !== 'undefined' && backupView){
       if(view === 'backup' && webappInitialized) backupEnter(); else backupLeave();
     }
+    document.dispatchEvent(new CustomEvent('hermes:view', { detail: view }));
     // 首屏停在加速页时不查应用包版本，离开加速页后补读一次（有新 FPK 时点亮导航红点）。
     if(view !== 'proxy' && webappInitialized && !appVersionRequest) initVersionChip();
     if(view === 'update') {
@@ -2306,6 +2615,7 @@
   var serviceBusy = false;
   var serviceRevision = 0;
   var serviceRequest = 0;
+  var serviceReadRequest = null;
   var serviceStatusErr = '';
   var serviceError = '';
   var serviceActionFailures = new Map();
@@ -2675,7 +2985,7 @@
     setText('webappPort', !s ? '--' : String(s.port || '--'));
     setText(portWebapp, !s ? '--' : String(s.port || '--'));
     setSvc(cardWebapp, pidWebapp, webappKnown(s) && s.running && s.healthy && !s.error, s && s.running ? s.pid : null);
-    setAttr('webappToggleLabel', 'class', 'svc-status ' + (text === '运行中' ? 'on' : error ? 'warn' : 'off'));
+    setAttr('webappToggleLabel', 'class', 'svc-status ' + (text === '运行中' ? 'on' : error ? 'warn' : /^(启动中|停止中)$/.test(text) ? 'pending' : 'off'));
 
     setText('webappOpen', !webappKnown(s) ? 'WebApp 状态未知' : serviceBusy ?
       (serviceAction.kind === 'webapp' ? text + ' · WebApp' : 'Gateway 操作中') :
@@ -2910,11 +3220,12 @@
     var toggle = document.getElementById('webappExternalEnabled');
     if(!toggle) return;
     var d = webappExternal.data, pending = webappExternal.pending;
+    var needsRead = !d || webappExternal.readFailed;
     var on = !!d && toggle.checked;
     var managed = !!d && d.env_managed;
-    setDisabled('webappExternalFields', !d || !!pending);
-    setDisabled('webappExternalHost', !on || !!pending);
-    setDisabled('webappExternalEnabled', !d || !!pending);
+    setDisabled('webappExternalFields', needsRead || !!pending);
+    setDisabled('webappExternalHost', needsRead || !!pending || !on);
+    setDisabled('webappExternalEnabled', needsRead || !!pending);
     setDisabled('webappExternalUsername', managed);
     renderWebappExternalPassword();
     setAttr('webappExternalPassword', 'placeholder', managed ? '由 .env 指定' : d && d.password_set ? '留空保留原密码' : '至少 8 位');
@@ -2935,8 +3246,8 @@
     renderWebappExternalAddresses(d);
     var pill = document.getElementById('webappExternalState');
     var waiting = d && d.enabled && d.host_available === false;
-    setText(pill, pending === 'save' ? '保存中' : !d ? (pending ? '读取中' : '状态未读取') : webappExternal.dirty ? '未保存' : waiting ? '等待地址' : d.enabled ? '已开启' : '已关闭');
-    if(d && d.enabled && !waiting && !webappExternal.dirty && pending !== 'save') setAttr(pill, 'data-tone', 'ok');
+    setText(pill, pending === 'save' ? '保存中' : needsRead ? (pending ? '读取中' : webappExternal.readFailed ? '状态未知' : '状态未读取') : webappExternal.dirty ? '未保存' : waiting ? '等待地址' : d.enabled ? '已开启' : '已关闭');
+    if(!needsRead && d.enabled && !waiting && !webappExternal.dirty && pending !== 'save') setAttr(pill, 'data-tone', 'ok');
     else pill.removeAttribute('data-tone');
     var portChange = d && on && d.enabled && d.port_change;
     setText('webappExternalNote', webappExternalNote(d, on, host) + (portChange ? ' 原端口 ' + portChange.from + ' 被占用，已切换到 ' + portChange.to + '，请使用上方新地址。' : ''));
@@ -2944,10 +3255,10 @@
     setText(feedback, webappExternal.feedback || (on && !d.enabled ? '保存后，运行中的网关会重启并开放 WebApp；未运行则下次启动生效。' : ''));
     if(webappExternal.feedbackTone) setAttr(feedback, 'data-tone', webappExternal.feedbackTone);
     else feedback.removeAttribute('data-tone');
-    setText('webappExternalSave', pending === 'save' ? '保存中…' : !d && !pending ? '重新读取' : '保存');
-    var saveOff = !!pending || (!!d && !webappExternal.dirty);
+    setText('webappExternalSave', pending === 'save' ? '保存中…' : pending === 'read' ? '读取中…' : needsRead ? '重新读取' : '保存');
+    var saveOff = !!pending || (!needsRead && !webappExternal.dirty);
     // “重新读取”不会动网关，占用期间照常可用。
-    var held = !saveOff && !!d && gatewayHeld();
+    var held = !saveOff && !needsRead && gatewayHeld();
     setDisabled('webappExternalSave', saveOff || held);
     if(held) setAttr('webappExternalSave', 'title', gatewayHoldTip());
     else document.getElementById('webappExternalSave').removeAttribute('title');
@@ -3024,7 +3335,7 @@
   window.saveWebappExternal = async function(){
     if(webappExternal.pending) return;
     var d = webappExternal.data;
-    if(!d) return refreshWebappExternal();
+    if(!d || webappExternal.readFailed) return refreshWebappExternal();
     var form = webappExternalForm();
     var reject = function(text, focus){
       inlineNotice('webappExternalResult', text, 'error', 'invalid');
@@ -3500,7 +3811,8 @@
     };
     button.classList.add('service-control');
     button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + paths[action] + '</svg><span></span>';
-    button.lastElementChild.textContent = id === 'webappToggle' ?
+    var progress = /^(启动中|停止中|重启中) · /.exec(label);
+    button.lastElementChild.textContent = progress ? progress[1] : id === 'webappToggle' ?
       ({ start: '启动', stop: '停止', restart: '重启', unknown: '状态未知' })[action] :
       name;
     button.dataset.state = state;
@@ -3522,9 +3834,9 @@
     var waiting = starting && name === 'WebApp';
     var state = busy ? 'busy' : stopping === null ? 'unknown' : starting ? 'busy' : running ? 'running' : 'stopped';
     var label = operation ? (operation === 'stop' ? '停止中 · ' : '启动中 · ') + name :
-      stopping === null ? name + ' 状态未知' : waiting ? '启动中 · ' + name : (stopping ? '停止 ' : '启动 ') + name;
+      stopping === null ? name + ' 状态未知' : starting ? '启动中 · ' + name : (stopping ? '停止 ' : '启动 ') + name;
     ids.forEach(function(id){
-      renderServiceButton(id, name, label, state, operation || (stopping === null ? 'unknown' : stopping ? 'stop' : 'start'), busy || !!tip || waiting || stopping === null, busy || waiting, tip);
+      renderServiceButton(id, name, label, state, operation || (stopping === null ? 'unknown' : stopping ? 'stop' : 'start'), busy || !!tip || waiting || stopping === null, busy || starting, tip);
     });
   }
   function updateServiceControls(){
@@ -3560,7 +3872,7 @@
     var text = !known ? '状态未知' : gw.running ? '运行中' : gw.desired_running || gw.state === 'starting' ? '启动中' : '已停止';
     if(serviceBusy && serviceAction.kind === 'gateway') text = serviceAction.operation === 'stop' ? '停止中' : serviceAction.operation === 'restart' ? '重启中' : '启动中';
     setText('gwStatus', text);
-    setAttr('gwStatus', 'class', 'svc-status ' + (text === '运行中' ? 'on' : 'off'));
+    setAttr('gwStatus', 'class', 'svc-status ' + (text === '运行中' ? 'on' : /^(启动中|停止中|重启中)$/.test(text) ? 'pending' : 'off'));
     setText('hermesVersion', datedVersionLabel(parseVersionText(gw && gw.hermes)) || '--');
     trackGatewayHold(gw);
     updateServiceControls();
@@ -3568,8 +3880,10 @@
 
   function refresh(force){
     if((serviceBusy || gatewayHold.requests) && force !== true) return Promise.resolve(null);
+    // 同一操作代次复用在途读取，慢于轮询间隔的有效响应不能被下一轮作废。
+    if(serviceReadRequest && serviceReadRequest.revision === serviceRevision) return serviceReadRequest.promise;
     var revision = serviceRevision, request = ++serviceRequest;
-    return serviceApi('/api/status').then(function(s){
+    var pending = serviceApi('/api/status').then(function(s){
       if(!gatewayKnown(s.gateway)) throw new Error('Gateway 状态响应格式不兼容');
       if(revision !== serviceRevision || request !== serviceRequest) return null;
       serviceState = s;
@@ -3590,7 +3904,11 @@
       else expire();
       hideLoading();
       return null;
+    }).finally(function(){
+      if(serviceReadRequest && serviceReadRequest.promise === pending) serviceReadRequest = null;
     });
+    serviceReadRequest = { revision: revision, promise: pending };
+    return pending;
   }
 
   function beginServiceAction(action, label){
@@ -3915,6 +4233,62 @@
     setText('appCurrentVer', label);
   }
 
+  function bindKernelReadyTip(){
+    var icon = document.getElementById('kernelEnvReady'), tip = document.getElementById('kernelEnvReadyTip');
+    var overview = document.getElementById('viewOverview'), timer = null, pointerFocus = false;
+    function hide(){
+      clearTimeout(timer); timer = null;
+      tip.hidden = true;
+    }
+    function show(){
+      hide();
+      if(icon.hidden || !icon.isConnected || !overview.classList.contains('active')) return;
+      var viewport = window.visualViewport;
+      var left = viewport ? viewport.offsetLeft : 0, top = viewport ? viewport.offsetTop : 0;
+      var width = viewport ? viewport.width : document.documentElement.clientWidth || window.innerWidth;
+      var height = viewport ? viewport.height : window.innerHeight;
+      tip.style.maxWidth = Math.max(0, width - 16) + 'px';
+      tip.hidden = false;
+      var rect = icon.getBoundingClientRect();
+      tip.style.left = Math.max(left + 8, Math.min(rect.left + rect.width / 2, left + width - tip.offsetWidth - 8)) + 'px';
+      tip.style.top = Math.max(top + 8, Math.min(rect.top - tip.offsetHeight - 8, top + height - tip.offsetHeight - 8)) + 'px';
+    }
+    // 触摸产生的聚焦不能抢在点击的两秒计时前显示提示。
+    icon.addEventListener('pointerdown', function(){ pointerFocus = true; hide(); });
+    icon.addEventListener('pointercancel', function(){ pointerFocus = false; hide(); });
+    icon.addEventListener('focus', function(){ if(!pointerFocus) show(); });
+    icon.addEventListener('blur', function(){ pointerFocus = false; hide(); });
+    icon.addEventListener('click', function(event){
+      pointerFocus = false;
+      hide();
+      if(event.detail === 0) show(); // 原生按钮的键盘/辅助技术激活。
+      else timer = setTimeout(show, 2000);
+    });
+    icon.addEventListener('pointerenter', function(event){
+      if(event.pointerType === 'mouse' && timer === null && window.matchMedia('(hover: hover)').matches) show();
+    });
+    icon.addEventListener('pointerleave', function(event){ if(event.pointerType === 'mouse') hide(); });
+    function outside(event){ if(!icon.contains(event.target)) hide(); }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outside, true);
+    document.addEventListener('keydown', function(event){
+      pointerFocus = false;
+      if(event.key === 'Escape') hide();
+    }, true);
+    // 只观察现有可见性开关，不接管导航或内核状态业务。
+    var observer = new MutationObserver(hide);
+    observer.observe(overview, { attributes: true, attributeFilter: ['class'] });
+    observer.observe(icon, { attributes: true, attributeFilter: ['hidden'] });
+    document.addEventListener('visibilitychange', hide);
+    document.addEventListener('scroll', hide, true);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('resize', hide);
+    if(window.visualViewport){
+      window.visualViewport.addEventListener('resize', hide);
+      window.visualViewport.addEventListener('scroll', hide);
+    }
+  }
+
   var sysInfoSequence = 0;
   function refreshSysInfo() {
     var body = document.getElementById('sysInfoSvcBody');
@@ -3945,12 +4319,13 @@
         html += '<div class="svc-d-item" style="margin-top:2px;flex-wrap:wrap">';
         html += '<span class="svc-d-label">应用</span><span class="svc-d-val" id="siAppVer">--</span>';
         html += '<span class="svc-d-label" style="margin-left:8px">内核</span><span class="svc-d-val" id="hermesVersion">'+(kernel || '--')+'</span>';
-        html += '<span id="kernelEnvReady" role="img" title="更新环境已构建" aria-label="更新环境已构建" tabindex="0" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></span>';
+        html += '<button type="button" id="kernelEnvReady" aria-label="内核升级环境" aria-describedby="kernelEnvReadyTip" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></button><span id="kernelEnvReadyTip" role="tooltip" hidden>已构建升级环境</span>';
         if(s.cpuPercent !== undefined) {
           html += '<span class="svc-d-label" style="margin-left:8px">CPU</span><span class="svc-d-val" id="siCpu">'+s.cpuPercent+'%</span>';
         }
         html += '</div>';
         body.innerHTML = html;
+        bindKernelReadyTip();
         showAppVersion(s.app_version);
         renderKernelReady();
         return;
@@ -4413,8 +4788,7 @@
   var qqGroupHideTimer = null;
   function positionQQGroupPop(){
     var pop = document.getElementById('qqGroupPop');
-    var wrap = pop && pop.closest('.qq-group-wrap');
-    var btn = wrap && wrap.querySelector('.qq-group-btn');
+    var btn = document.querySelector('#appVersionCard .qq-group-btn');
     if(!pop || !btn) return;
     var r = btn.getBoundingClientRect();
     // 先临时可见化以量取尺寸
@@ -4429,6 +4803,7 @@
     pop.style.left = left + 'px';
     pop.style.top = top + 'px';
   }
+  window.positionQQGroupPop = positionQQGroupPop;
   function cancelHideQQGroup(){
     if(qqGroupHideTimer){ clearTimeout(qqGroupHideTimer); qqGroupHideTimer = null; }
   }
@@ -4466,15 +4841,12 @@
     cancelHideQQGroup();
     positionQQGroupPop();
     pop.classList.add('show');
-    var closer = function(ev){
-      var wrap = pop.closest('.qq-group-wrap');
-      if(wrap && !wrap.contains(ev.target) && !pop.contains(ev.target)){
-        pop.classList.remove('show');
-        document.removeEventListener('click', closer);
-      }
-    };
-    setTimeout(function(){ document.addEventListener('click', closer); }, 0);
   };
+  document.addEventListener('click', function(event){
+    if(event.target.closest('.qq-group-wrap,#qqGroupPop')) return;
+    var pop = document.getElementById('qqGroupPop');
+    if(pop) pop.classList.remove('show');
+  });
 
   window.settingsToggleKeyVisibility = function(){
     var input = modelElement('apiKeyInput');
@@ -5050,7 +5422,6 @@
     backupEl('backupStorageState').textContent = !s ? '待检测' : s.storage.available ? '共享目录可用' : '共享目录不可用';
     backupEl('backupRoot').textContent = s ? s.storage.root || '未找到共享目录' : '待检测';
     backupEl('backupSourcePath').textContent = s ? s.runtime.sourcePath || '暂无源码' : '待检测';
-    backupEl('backupDir').textContent = s ? s.storage.backupDir || '未就绪' : '待检测';
     backupEl('backupRuntime').textContent = !s ? '待检测' :
       (backupView.statusError || backupView.uncertain ? '状态待确认；上次读取：' : '') +
       (!s.runtime.sourceReady ? '本机没有源码，仍可备份；恢复前请到更新页构建更新环境' : !s.runtime.runtimeReady ? '运行环境未就绪，可重建；仍可备份，恢复需要健康运行环境' : '源码与运行环境已就绪') +
@@ -5270,6 +5641,12 @@
     // 离开后改由状态接口的提示接替占用判断，立刻读一次，不留空档。
     if(held) refresh();
   }
+  document.addEventListener('hermes:backup-location', function(){
+    backupStopIO(false);
+    backupView.status = null; backupView.job = null; backupView.files = [];
+    backupView.listed = false; backupView.selected = ''; backupView.listStale = true;
+    if(backupView.active) refreshBackup(true);
+  });
   window.refreshBackupList = function(){ return refreshBackup(true, true); };
   window.loadBackupDetail = loadBackupDetail;
   async function submitBackup(kind, name, fingerprint){
@@ -5499,15 +5876,15 @@
   }
   function proxyLockReason(){
     if(updateProxy.pending) return { read: '正在读取代理状态，请稍候。', save: '配置保存中，请勿重复提交。', toggle: '代理切换中，请勿重复提交。', test: '代理测试中，请稍候。', diagnose: '连接诊断中，请稍候。' }[updateProxy.pending];
-    if(updateProxy.error) return '需要刷新确认：' + updateProxy.error;
+    if(updateProxy.error) return '请刷新状态后再操作。';
     if(kernelTask.submitting) return '正在提交内核任务，代理操作已锁定。';
     if(kernelTask.statusError) return '需要刷新确认任务状态；后台可能仍在运行，代理操作已锁定。';
     if(kernelTask.statusRequest) return '正在读取任务状态，代理操作已锁定。';
     if(!kernelTask.known || !updateProxy.status) return '正在初次读取状态，确认后才能操作。';
     if(kernelRunning()) return '内核维护中，代理操作已锁定。';
     if(kernelTask.checking) return '检查更新中，代理操作已锁定。';
-    if(updateProxy.dirty) return '修改未保存；保存后再启停或测试。';
-    if(!updateProxy.status.configured) return '请先保存代理配置，再测试或启用。';
+    if(updateProxy.dirty) return '可先测试，保存后再启用。';
+    if(!updateProxy.status.configured) return '填写代理地址后即可测试。';
     return '保存不自动启用；变更可能短暂中断对话或消息，请勿重复提交。';
   }
   function proxyNeedsRead(){ return !updateProxy.status || !!updateProxy.error || !kernelTask.known || !!kernelTask.statusError; }
@@ -5516,13 +5893,14 @@
     kernelEl('updProxyState').textContent = updateProxy.error ? '状态未知' : !s ? '状态未读取' : !s.configured ? '未配置' : s.enabled ? '已启用' : '已停用';
     kernelEl('updProxyState').dataset.tone = !updateProxy.error && s && s.enabled ? 'ok' : '';
     var saveOff = locked || !s || !!updateProxy.error, toggleOff = saveOff || !s.configured || updateProxy.dirty;
+    var testOff = saveOff || !parseUpdateProxyAddress(kernelEl('updProxyHost').value, kernelEl('updProxyProtocol').value, kernelEl('updProxyPort').value);
     // 保存和启停可能让网关重启，网关占用期间一并停用；测试和连接诊断不受影响。
     var held = gatewayHeld();
     kernelEl('updProxyFields').disabled = saveOff;
     kernelEl('updProxySave').disabled = saveOff || held;
     kernelEl('updProxyToggle').disabled = toggleOff || held;
-    kernelEl('updProxyTest').disabled = toggleOff;
-    kernelEl('updProxyRefresh').disabled = proxyNeedsRead() ? !!updateProxy.pending : toggleOff;
+    kernelEl('updProxyTest').disabled = testOff;
+    kernelEl('updProxyRefresh').disabled = proxyNeedsRead() ? !!updateProxy.pending : testOff;
     kernelEl('updProxyUrl').disabled = kernelEl('updProxyDownload').disabled = locked;
     kernelEl('updProxySave').textContent = updateProxy.pending === 'save' ? '保存中…' : updateProxy.dirty ? '保存修改' : '保存';
     if(updateProxy.dirty && !updateProxy.error) kernelEl('updProxyState').textContent += ' · 未保存';
@@ -5534,7 +5912,7 @@
     var diagnosis = updateProxy.diagnosis, connect = kernelEl('updProxyRefresh');
     connect.className = 'btn';
     connect.removeAttribute('data-action');
-    if(diagnosis && !updateProxy.pending && !proxyNeedsRead() && !updateProxy.dirty){
+    if(diagnosis && !updateProxy.pending && !proxyNeedsRead()){
       var ms = diagnosis.ok && diagnosis.domestic.timings.totalMs != null && diagnosis.overseas.timings.totalMs != null ?
         Math.max(diagnosis.domestic.timings.totalMs, diagnosis.overseas.timings.totalMs) : null;
       connect.textContent = diagnosis.ok ? '' : '未连通';
@@ -5548,24 +5926,23 @@
     }
     var reason = proxyLockReason();
     kernelEl('updProxyRefresh').title = proxyNeedsRead() ? '重新获取状态，不会保存修改或发起测试；' + reason :
-      kernelEl('updProxyRefresh').disabled ? reason : '诊断已保存代理的国内／国外测点，无需启用；不保存配置，等待上限 20 秒';
+      kernelEl('updProxyRefresh').disabled ? reason : '测试当前输入，无需保存或启用；等待上限 20 秒';
     kernelEl('updProxyRefresh').setAttribute('aria-describedby', 'updProxyLock');
     kernelEl('updProxyLock').textContent = locked || !s || updateProxy.error || updateProxy.dirty ? reason : '';
     ['updProxySave','updProxyToggle','updProxyTest'].forEach(function(id){
       kernelEl(id).setAttribute('aria-describedby', 'updProxyLock');
-      var own = id === 'updProxySave' ? saveOff : toggleOff;
-      kernelEl(id).title = own ? reason : kernelEl(id).disabled ? gatewayHoldTip() : id === 'updProxyTest' ? '测试已保存代理，无需启用' :
+      var own = id === 'updProxySave' ? saveOff : id === 'updProxyTest' ? testOff : toggleOff;
+      kernelEl(id).title = own ? reason : kernelEl(id).disabled ? gatewayHoldTip() : id === 'updProxyTest' ? '测试当前输入，无需保存或启用' :
         id === 'updProxySave' ? '仅保存，不自动启用；变更可能短暂重启网关' : '用于面板外部请求；切换可能短暂重启网关';
     });
-    kernelEl('updProxyMeasurementNote').textContent = updateProxy.measured ?
-      (updateProxy.dirty ? '上次已保存配置的测试结果；不代表当前未保存修改。' : '上次已保存配置的测试结果；再次测试可刷新。') : '';
+    kernelEl('updProxyMeasurementNote').textContent = updateProxy.measured || updateProxy.diagnosis ? '本次测试使用当前输入，不保存设置。' : '';
     kernelEl('updProxyPasswordNote').textContent = updateProxy.clearPassword ? '已标记清空，保存后生效。' :
       s && s.passwordConfigured ? '已保存；留空保留，清空需保存。' : '未保存密码（可选）。';
     kernelEl('updProxyPassword').placeholder = updateProxy.clearPassword ? '保存后清空' : s && s.passwordConfigured ? '已保存；留空保留' : '未保存密码（可选）';
     kernelEl('updProxyClear').title = kernelEl('updProxyPasswordNote').textContent;
     kernelEl('updProxyClear').textContent = updateProxy.clearPassword ? '撤销清空' : '清空密码';
     kernelEl('updProxyDiagnosis').setAttribute('aria-describedby', 'updProxyMeasurementNote');
-    kernelEl('updProxyDiagnosis').dataset.stale = updateProxy.dirty ? 'true' : 'false';
+    kernelEl('updProxyDiagnosis').dataset.stale = 'false';
   }
   function acceptUpdateProxy(s){
     if(!s || s.ok !== true || typeof s.configured !== 'boolean' || typeof s.enabled !== 'boolean' ||
@@ -5595,8 +5972,8 @@
   function proxyCommitWarning(data){
     if(!data || (data.committed !== true && data.gateway_restart_failed !== true)) return '';
     return data.gateway_restart_failed === true
-      ? '配置已保存，但网关重启失败，网关尚未应用新代理。请先刷新代理状态，待内核维护结束后手动重启网关；不要重复保存。'
-      : '配置已提交，但应用结果未完全确认。请先刷新代理状态并核实网关状态，按需手动重启网关；不要重复保存。';
+      ? '已保存，但网关重启失败；请核实后手动重启，勿重复保存。'
+      : '已提交，生效状态未确认；请刷新状态，勿重复保存。';
   }
   var proxyErrorReasons = {
     PANEL_ADMIN: '需要 fnOS 管理员身份，请重新登录。', PANEL_TOKEN: '管理授权已失效，请刷新状态后重试。',
@@ -5610,10 +5987,11 @@
     NP_TELEGRAM_ENV: 'Telegram 独立代理或 NO_PROXY 与统一代理冲突。',
     NP_SYMLINK: '代理存储路径包含符号链接，已拒绝访问。', NP_PATH: '代理存储路径不可安全访问。',
     NP_PATH_CHANGED: '代理存储路径发生变化，请核实状态。', NP_STORAGE: '无法安全读取或保存代理配置。',
-    NP_CONTROL: '代理控制服务操作失败。', NP_TIMEOUT: '代理测试超时，请检查代理与目标资源。',
+    NP_CONTROL: '代理服务操作失败，请重试。', NP_TIMEOUT: '连接超时，请检查代理。',
+    NP_AUTO_PROTOCOL: '无法识别协议，请检查地址或手动选择协议。',
     NP_PROXY_AUTH: '代理认证失败，请检查用户名和密码。', NP_TLS: 'TLS 证书验证失败。',
     NP_HTTP_STATUS: '目标返回非 2xx 状态；测试不会跟随重定向。', NP_CONNECT: '代理拒绝建立目标连接。',
-    NP_ECONNREFUSED: '代理连接被拒绝，请检查代理是否运行及端口。'
+    NP_ECONNREFUSED: '连接被拒绝，请检查代理和端口。'
   };
   ['ECONNRESET','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH','EPIPE','CERT_HAS_EXPIRED',
     'DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE','UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
@@ -5633,12 +6011,11 @@
       404: '代理接口不存在或入口未匹配。', 405: '代理接口不支持此请求方法。', 408: '请求超时或被服务端中断。',
       409: '后台任务或代理操作冲突，请刷新任务及代理状态。', 413: '请求体超过大小限制。', 415: '接口不支持此请求内容类型。',
       500: '服务端内部错误。', 502: '代理连接或目标响应失败。', 503: '代理服务暂不可用或存储访问失败。', 504: '代理测试超时。' };
-    var detail = reasons[status] || (status >= 200 && status < 300 ? '接口响应数据无效。' : status ? 'HTTP 请求失败。' : '无法连接接口或连接中断（浏览器可能不提供具体原因）。');
-    if(code) detail += ' ' + proxyErrorReasons[code];
-    if(err.jsonParseFailed === true) detail += ' 响应 JSON 解析失败。';
-    if(err.name === 'AbortError') detail = '请求等待已超时或中断；中止等待不代表后台操作已取消。' + (err.jsonParseFailed === true ? ' 响应 JSON 未解析完成。' : '');
-    else if(err.code === 'ECONNREFUSED' || (err.cause && err.cause.code === 'ECONNREFUSED')) detail = '接口连接被拒绝，请检查服务是否运行及端口。';
-    return detail + '（' + (status ? 'HTTP ' + status : '无 HTTP 响应') + (code ? ' · ' + code : '') + '）';
+    if(err.name === 'AbortError') return '请求超时。';
+    if(err.code === 'ECONNREFUSED' || (err.cause && err.cause.code === 'ECONNREFUSED')) return '连接被拒绝，请检查服务和端口。';
+    if(code) return proxyErrorReasons[code];
+    if(err.jsonParseFailed === true) return '返回数据异常，请重试。';
+    return reasons[status] || (status >= 200 && status < 300 ? '返回数据异常，请重试。' : status ? '请求失败（HTTP ' + status + '）。' : '连接中断，请重试。');
   }
   async function updateProxyApi(path, method, body, responseInfo){
     // 写入可能等待网关重启，超时只终止等待，不证明后台未提交，绝不重放。
@@ -5705,27 +6082,40 @@
       state.title = point && point.error ? proxyErrorReasons[proxySafeCode(point.error.code)] || '测点连接失败' : '';
     });
   }
-  async function runProxyDiagnosis(){
-    var responseInfo = {};
-    updateProxy.diagnosis = null;
+  function clearProxyMeasurements(){
+    if(updateProxy.measured) noticeEnd('updProxyResult');
+    updateProxy.diagnosis = null; updateProxy.measured = false;
+    renderProxyDiagnosis(null);
     kernelEl('updProxyDiagnosisNote').textContent = '';
+  }
+  async function runProxyDiagnosis(proxy){
+    var responseInfo = {};
+    clearProxyMeasurements();
+    noticeEnd('updProxyResult');
     try {
-      var result = await updateProxyApi('/diagnose', 'POST', {}, responseInfo);
+      var result = await updateProxyApi('/diagnose', 'POST', { proxy: proxy }, responseInfo);
       updateProxy.diagnosis = result;
       renderProxyDiagnosis(result);
-      if(!result.ok) kernelEl('updProxyDiagnosisNote').textContent = '未全部连通，请检查失败测点；部分成功不代表代理完整可用。';
+      if(!result.ok){
+        var failed = ['domestic','overseas'].filter(function(name){ return !result[name].ok; });
+        var code = proxySafeCode(result[failed[0]].error && result[failed[0]].error.code);
+        kernelEl('updProxyDiagnosisNote').textContent = (failed.length === 1 ? (failed[0] === 'domestic' ? '国内测点：' : '国外测点：') : '') +
+          (proxyErrorReasons[code] || '连接不畅，请重试。');
+      }
     } catch(err){
       updateProxy.diagnosis = { ok: false };
       renderProxyDiagnosis(updateProxy.diagnosis);
-      kernelEl('updProxyDiagnosisNote').textContent = '连接诊断失败：' + proxyErrorDetail(err, responseInfo);
+      kernelEl('updProxyDiagnosisNote').textContent = proxyErrorDetail(err, responseInfo);
     }
   }
   window.diagnoseUpdateProxy = async function(){
     // 未知状态仅只读恢复，不在恢复后偷偷发出诊断或重放提交。
     if(proxyNeedsRead()) return refreshUpdateProxy();
-    if(proxyLocked() || updateProxy.dirty || !updateProxy.status.configured) return;
+    if(proxyLocked()) return;
+    var proxy = updateProxyForm();
+    if(!proxy) return;
     updateProxy.pending = 'diagnose'; renderKernelTask();
-    try { await runProxyDiagnosis(); }
+    try { await runProxyDiagnosis(proxy); }
     finally { updateProxy.pending = false; renderKernelTask(); }
   };
   window.refreshUpdateProxy = function(){
@@ -5738,8 +6128,7 @@
     updateProxy.request = updateProxyApi('', 'GET', null, responseInfo).then(acceptUpdateProxy).catch(function(err){
       updateProxy.readFailed = true;
       updateProxy.commitWarning = err.proxyWarning || updateProxy.commitWarning;
-      updateProxy.error = (updateProxy.commitWarning ? updateProxy.commitWarning + ' ' : '') +
-        '代理状态读取失败：' + proxyErrorDetail(err, responseInfo) + ' 请刷新代理状态，确认后再操作。';
+      updateProxy.error = updateProxy.commitWarning || '状态读取失败：' + proxyErrorDetail(err, responseInfo);
       proxyResult(updateProxy.error, true);
     }).finally(function(){ updateProxy.pending = false; updateProxy.request = null; renderKernelTask(); });
     renderKernelTask();
@@ -5782,11 +6171,12 @@
       var definite = [400, 401, 403, 404, 405, 409, 413, 415, 502, 504].indexOf(status) !== -1;
       var detail = proxyErrorDetail(err, responseInfo);
       var committedWarning = kind !== 'test' && (err.proxyWarning || proxyCommitWarning(result));
-      proxyResult((committedWarning ? committedWarning + ' ' : kind === 'test' ? '测试失败：' : definite ? '操作未完成：' : '操作结果未知，后台可能已提交：') + detail +
-        (kind !== 'test' ? ' 不会自动重发，请先刷新代理状态。' : '') + (kind === 'save' && body.password ? ' 输入的密码已从页面清除；核实后如需重新编辑，请重新输入。' : ''), true);
+      var message = committedWarning || (kind === 'test' ? detail : definite ? detail + ' 请刷新状态。' : '操作结果未确认，可能已提交；请刷新状态，勿重复提交。');
+      if(kind === 'save' && body.password) message += ' 密码已从输入框清除。';
+      proxyResult(message, true, kind === 'test');
       if(kind !== 'test') {
         updateProxy.commitWarning = committedWarning || '';
-        updateProxy.error = committedWarning || '上次操作未确认，请刷新代理状态后再操作；不会自动重发。';
+        updateProxy.error = committedWarning || '操作未确认，请刷新状态。';
       }
       if(status === 409) pollKernelTask();
     } finally {
@@ -5833,40 +6223,48 @@
     if(!Number.isInteger(port) || port < 1 || port > 65535) return null;
     return { protocol: protocol, host: host, port: port };
   }
-  window.saveUpdateProxy = function(){
-    if(proxyLocked() || !updateProxy.status || updateProxy.error) return;
+  function updateProxyForm(){
     var body = parseUpdateProxyAddress(kernelEl('updProxyHost').value, kernelEl('updProxyProtocol').value, kernelEl('updProxyPort').value);
     if(!body){
-      proxyResult('代理地址格式无效：请填写 HTTP(S)/SOCKS5/SOCKS5h 地址或主机/IP 与端口；IPv6 带端口需加方括号。端口须为 1–65535，禁止内嵌认证、路径、查询、片段及控制字符。', true);
-      return;
+      proxyResult('请填写有效代理地址和端口（1–65535）。', true);
+      return null;
     }
     body.username = kernelEl('updProxyUsername').value;
     body.noProxy = kernelEl('updProxyNoProxy').value;
     var password = kernelEl('updProxyPassword').value;
     if(password || updateProxy.clearPassword) body.password = password;
-    return mutateUpdateProxy('save', '', 'PATCH', body);
+    return body;
+  }
+  window.saveUpdateProxy = function(){
+    if(proxyLocked() || !updateProxy.status || updateProxy.error) return;
+    var body = updateProxyForm();
+    if(body) return mutateUpdateProxy('save', '', 'PATCH', body);
   };
   window.toggleUpdateProxy = function(){
     if(!updateProxy.status || !updateProxy.status.configured || updateProxy.dirty) return;
     return mutateUpdateProxy('toggle', '/enabled', 'POST', { enabled: !updateProxy.status.enabled });
   };
   window.testUpdateProxy = function(){
-    if(!updateProxy.status || !updateProxy.status.configured || updateProxy.dirty) return;
+    if(proxyLocked() || !updateProxy.status || updateProxy.error) return;
+    var proxy = updateProxyForm();
+    if(!proxy) return;
     var url = kernelEl('updProxyUrl').value.trim(), parsed;
     try { parsed = new URL(url); } catch(e){}
     if(!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password){ proxyResult('请填写不含认证信息的 HTTP(S) 测试地址。', true); return; }
-    return mutateUpdateProxy('test', '/test', 'POST', { url: url, download: kernelEl('updProxyDownload').checked });
+    return mutateUpdateProxy('test', '/test', 'POST', { url: url, download: kernelEl('updProxyDownload').checked, proxy: proxy });
   };
   window.clearUpdateProxyPassword = function(){
     if(proxyLocked() || !updateProxy.status || updateProxy.error) return;
     updateProxy.clearPassword = !updateProxy.clearPassword;
     kernelEl('updProxyPassword').value = '';
     updateProxyDirty();
+    clearProxyMeasurements();
     renderUpdateProxy();
   };
   kernelEl('updProxyFields').addEventListener('input', function(event){
     if(event.target.id === 'updProxyPassword') updateProxy.clearPassword = false;
     updateProxyDirty();
+    clearProxyMeasurements();
     renderUpdateProxy();
   });
   function renderProxyMeasurement(result){
@@ -7541,7 +7939,6 @@
   // 只认 URL 里的 view，其余一律回到概览；不读取上次停留的页面，也不清理既有浏览器存储。
   (function(){
     var view = new URLSearchParams(window.location.search).get('view');
-    if(['overview', 'webapp', 'models', 'proxy', 'settings', 'backup', 'update'].indexOf(view) === -1) view = 'overview';
     window.__deepLinked = true;
     switchView(view);
   })();
@@ -7703,58 +8100,96 @@
     connectionRefreshTimer = null;
   });
 
-  if (window.visualViewport) {
-    var appContainer = document.querySelector('.app-layout');
-    // 判定当前焦点是否为文本输入型元素（键盘只在这些元素获得焦点时弹出）
-    var isTextInputFocused = function() {
-      var el = document.activeElement;
-      try {
-        while (el && el.tagName === 'IFRAME') el = el.contentDocument && el.contentDocument.activeElement;
-      } catch (_) { return false; }
-      if (!el) return false;
-      if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true;
-      if (el.tagName === 'INPUT') {
-        var t = (el.type || 'text').toLowerCase();
-        return /^(text|password|email|url|search|tel|number)$/.test(t);
-      }
-      return false;
-    };
-    // 视口校正：仅在键盘弹出（可视视口小于布局视口且文本输入持有焦点）时用像素钉住高度，
-    // 无键盘时清除内联高度，交由 CSS 的 100dvh 自适应，避免早期测量值钉错布局，
-    // 增加焦点确认防止系统文件选择器等非键盘弹窗误钉高度导致返回后布局塌陷
-    var handleViewportChange = function() {
-      var vv = window.visualViewport;
-      var vh = vv.height * vv.scale;
-      var keyboardOpen = vh < window.innerHeight - 1;
-      // 非文本输入元素持有焦点时视口缩小不代表键盘弹出（如系统文件选择器）
-      if (keyboardOpen && !isTextInputFocused()) keyboardOpen = false;
-      if (!keyboardOpen) {
-        if (appContainer) appContainer.style.height = '';
-        return;
-      }
-      if (appContainer) {
-        appContainer.style.height = vh + 'px';
-      }
-      window.scrollTo(0, 0);
-      document.body.scrollTop = 0;
-    };
-    window.visualViewport.addEventListener('resize', handleViewportChange);
-    window.visualViewport.addEventListener('scroll', handleViewportChange);
-    window.addEventListener('resize', handleViewportChange);
-    window.addEventListener('orientationchange', handleViewportChange);
-    // 页面重获焦点时延迟重算：从系统选择器/文件选取返回后浏览器可能不触发 resize，
-    // 延迟让 visualViewport 值稳定后再清除残留内联高度
-    var _focusRecover = null;
-    window.addEventListener('focus', function() {
-      if (_focusRecover) clearTimeout(_focusRecover);
-      _focusRecover = setTimeout(handleViewportChange, 200);
-    });
-    handleViewportChange();
-  }
-
   window.act = act;
   window.clearLog = clearLog;
 })();
+</script>
+<script>
+(function(){
+  'use strict';
+  var root=document.documentElement, body=document.body;
+  var channelModal=document.getElementById('channelModal');
+  if(channelModal&&channelModal.parentElement!==body)body.appendChild(channelModal);
+  var qqGroupPop=document.getElementById('qqGroupPop');
+  if(qqGroupPop&&qqGroupPop.parentElement!==body)body.appendChild(qqGroupPop);
+  var KEY='fnos-panel-look-v1';
+  var toggle=document.getElementById('panelLookToggle');
+  function setLook(look){
+    look=look==='classic'?'classic':'glass';
+    body.setAttribute('data-panel-look',look);
+    if(toggle){toggle.setAttribute('aria-pressed',String(look==='glass'));toggle.title=look==='glass'?'关闭磨砂玻璃主题':'开启磨砂玻璃主题';toggle.setAttribute('aria-label',toggle.title);}
+    try{localStorage.setItem(KEY,look);}catch(_){}
+  }
+  var saved;try{saved=localStorage.getItem(KEY);}catch(_){}
+  setLook(saved||'glass');
+  if(toggle)toggle.addEventListener('click',function(){setLook(body.getAttribute('data-panel-look')==='glass'?'classic':'glass');});
+  var app=document.querySelector('.app-layout');
+  var pendingReveal=false;
+  var vv=window.visualViewport;
+  var small=window.matchMedia('(max-width:600px)');
+  var frame=0, idleHeight=window.innerHeight, focusHeight=0, wasKeyboard=false;
+  function textFocus(){
+    var el=document.activeElement;
+    if(!el||el.tagName==='IFRAME')return null;
+    if(el.disabled||el.readOnly)return null;
+    if(el.tagName==='TEXTAREA'||el.isContentEditable)return el;
+    if(el.tagName==='INPUT'&&/^(text|password|email|url|search|tel|number)$/.test(el.type||'text'))return el;
+    return null;
+  }
+  function reveal(el){
+    if(!el||!el.isConnected||!vv)return;
+    var limitTop=vv.offsetTop+16,limitBottom=vv.offsetTop+vv.height-20;
+    var node=el.parentElement;
+    while(node&&node!==body){
+      var cs=getComputedStyle(node);
+      if(/auto|scroll/.test(cs.overflowY)&&node.scrollHeight>node.clientHeight+1){
+        var bounds=node.getBoundingClientRect();
+        var top=Math.max(limitTop,bounds.top+14),bottom=Math.min(limitBottom,bounds.bottom-14);
+        var box=el.getBoundingClientRect(),delta=0;
+        if(box.bottom>bottom)delta=box.bottom-bottom;
+        else if(box.top<top)delta=box.top-top;
+        if(delta)node.scrollTop+=delta;
+        break;
+      }
+      node=node.parentElement;
+    }
+  }
+  function clear(){
+    root.removeAttribute('data-panel-keyboard');
+    root.style.removeProperty('--panel-vv-height');root.style.removeProperty('--panel-vv-top');
+    if(app)app.style.height='';
+    wasKeyboard=false;
+  }
+  function update(){
+    frame=0;
+    if(!vv||!small.matches){clear();return;}
+    if(Math.abs(vv.scale-1)>.03){clear();return;}
+    var focus=textFocus();
+    var base=Math.max(window.innerHeight,idleHeight,focusHeight);
+    var gap=base-vv.height;
+    var open=gap>120&&(!!focus||wasKeyboard);
+    if(!open){clear();if(!focus){idleHeight=window.innerHeight;focusHeight=0;}return;}
+    var changed=!wasKeyboard||root.style.getPropertyValue('--panel-vv-height')!==Math.round(vv.height)+'px';
+    wasKeyboard=true;
+    root.setAttribute('data-panel-keyboard','true');
+    root.style.setProperty('--panel-vv-height',Math.round(vv.height)+'px');
+    root.style.setProperty('--panel-vv-top',Math.round(vv.offsetTop)+'px');
+    if((changed||pendingReveal)&&focus)reveal(focus);
+    pendingReveal=false;
+  }
+  function schedule(){if(!frame)frame=requestAnimationFrame(update);}
+  if(vv){vv.addEventListener('resize',schedule,{passive:true});vv.addEventListener('scroll',schedule,{passive:true});}
+  window.addEventListener('resize',schedule,{passive:true});
+  window.addEventListener('orientationchange',function(){focusHeight=0;idleHeight=window.innerHeight;clear();setTimeout(schedule,250);});
+  document.addEventListener('focusin',function(){pendingReveal=true;if(!wasKeyboard)focusHeight=Math.max(idleHeight,window.innerHeight);schedule();setTimeout(schedule,300);});
+  document.addEventListener('focusout',function(){schedule();setTimeout(schedule,350);});
+  window.addEventListener('pageshow',function(){schedule();setTimeout(schedule,250);});
+  window.addEventListener('focus',function(){schedule();setTimeout(schedule,250);});
+  document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'){schedule();setTimeout(schedule,250);}});
+  if(small.addEventListener)small.addEventListener('change',schedule);
+  schedule();
+})();
+
 </script>
 </body>
 </html>

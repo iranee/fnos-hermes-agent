@@ -47,6 +47,20 @@ for (const code of ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETI
 function normalizePath(path) { return path.replace(/^\/app\/[^/]+(?=\/|$)/, "").replace(/\/+$/, "") || "/"; }
 function pick(value, keys) { return Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])); }
 function invalid(code = "NP_CONFIG") { throw Object.assign(new Error("Invalid network request"), { code }); }
+function validateProxy(body, { draft = false } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) invalid();
+  const keys = Object.keys(body);
+  if (!keys.length || keys.some(key => !fields.includes(key)) ||
+      (draft && (!Object.hasOwn(body, "host") || !Object.hasOwn(body, "port")))) invalid();
+  if (Object.hasOwn(body, "protocol") && !["auto", "http", "https", "socks5", "socks5h"].includes(body.protocol)) invalid("NP_PROTOCOL");
+  if (Object.hasOwn(body, "host")) validHost(body.host);
+  if (Object.hasOwn(body, "port") && (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535)) invalid("NP_INVALID_PORT");
+  for (const key of ["username", "password"]) if (Object.hasOwn(body, key)) {
+    if (typeof body[key] !== "string" || /[\x00-\x1f\x7f]/.test(body[key]) || Buffer.byteLength(body[key]) > 255 ||
+        (key === "username" && body[key].includes(":"))) invalid("NP_CREDENTIALS");
+  }
+  if (Object.hasOwn(body, "noProxy")) validateNoProxy(body.noProxy);
+}
 function validate(body, path) {
   if (!body || typeof body !== "object" || Array.isArray(body)) invalid();
   const keys = Object.keys(body);
@@ -55,23 +69,17 @@ function validate(body, path) {
     const url = normalizeAcceleratorURL(body.url);
     if (path !== ACCELERATOR && !url) invalid("GA_URL");
   } else if (path === ROOT) {
-    if (!keys.length || keys.some(key => !fields.includes(key))) invalid();
-    if (Object.hasOwn(body, "protocol") && !["auto", "http", "https", "socks5", "socks5h"].includes(body.protocol)) invalid("NP_PROTOCOL");
-    if (Object.hasOwn(body, "host")) validHost(body.host);
-    if (Object.hasOwn(body, "port") && (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535)) invalid("NP_INVALID_PORT");
-    for (const key of ["username", "password"]) if (Object.hasOwn(body, key)) {
-      if (typeof body[key] !== "string" || /[\x00-\x1f\x7f]/.test(body[key]) || Buffer.byteLength(body[key]) > 255 ||
-          (key === "username" && body[key].includes(":"))) invalid("NP_CREDENTIALS");
-    }
-    if (Object.hasOwn(body, "noProxy")) validateNoProxy(body.noProxy);
+    validateProxy(body);
   } else if (path.endsWith("/enabled")) {
     if (keys.length !== 1 || typeof body.enabled !== "boolean") invalid();
   } else if (path.endsWith("/diagnose")) {
-    if (keys.length) invalid("NP_OPTIONS");
+    if (keys.some(key => key !== "proxy")) invalid("NP_OPTIONS");
+    if (Object.hasOwn(body, "proxy")) validateProxy(body.proxy, { draft: true });
   } else {
-    if (keys.some(key => !["url", "download"].includes(key)) || typeof body.url !== "string" || !body.url.trim()) invalid("NP_OPTIONS");
+    if (keys.some(key => !["url", "download", "proxy"].includes(key)) || typeof body.url !== "string" || !body.url.trim()) invalid("NP_OPTIONS");
     targetURL(body.url);
     if (Object.hasOwn(body, "download") && typeof body.download !== "boolean") invalid("NP_OPTIONS");
+    if (Object.hasOwn(body, "proxy")) validateProxy(body.proxy, { draft: true });
   }
 }
 
@@ -132,7 +140,7 @@ export function createNetworkControl({ networkProxy, busy, onChanged, onAccelera
         }
         if (path === `${ACCELERATOR}/test`) return json(await networkProxy.githubAccelerator.test(body, { signal: req.signal }));
         if (path.endsWith("/diagnose")) {
-          return json(publicDiagnosis(await networkProxy.diagnose({ signal: req.signal })));
+          return json(publicDiagnosis(await networkProxy.diagnose({ signal: req.signal, ...pick(body, ["proxy"]) })));
         }
         if (path.endsWith("/test")) {
           const result = await networkProxy.test(body, { signal: req.signal });

@@ -381,6 +381,18 @@ def provider_records(raw):
     return records
 
 
+def replaced_registry_model(raw, payload):
+    # A built-in service keeps its model only in model.default, which a provider switch overwrites.
+    changes = payload.get("model") or {}
+    active = next((r for r in provider_records(raw) if r["is_current"]), None)
+    model = model_block(raw)
+    name = model.get("default", model.get("name", ""))
+    if (not changes.get("provider") or active is None or active["source"] != "registry"
+            or active["id"] == changes["provider"] or not isinstance(name, str) or not name):
+        return None
+    return {"id": active["id"], "model": name}
+
+
 def entry_key(entry):
     from agent.secret_scope import get_secret_str
     pointer = entry.get("key_env") or entry.get("api_key_env") or entry.get("keyEnv") or entry.get("apiKeyEnv")
@@ -962,6 +974,7 @@ def run_real(payload, home):
             check_files(home, files)
             return {"ok": True, "api_key": key or None}
         document, secrets = build_real_patch(raw, rt, payload, disk_env(files[1]))
+        replaced = replaced_registry_model(raw, payload)
         roundtrip_yaml().dump(document, io.StringIO())
         minimal = minimal_temperature_bytes(raw, rt, document, files[0])
         json.dumps(payload.get("fallback_providers", []), allow_nan=False)  # validate explicit list only
@@ -1008,7 +1021,7 @@ def run_real(payload, home):
             if saved != document:
                 raise ConfigurationError("config changed during commit; reload before retrying", 409)
             return {"ok": True, "revision": files_revision(after_files), "committed": committed,
-                    "configWriteUncertain": False, "envWriteUncertain": False}
+                    "configWriteUncertain": False, "envWriteUncertain": False, "replacedBuiltin": replaced}
         except Exception as exc:
             status = exc.details["status"] if isinstance(exc, ConfigurationError) else 500
             raise ConfigurationError("model configuration patch failed; reload files before retrying", status,

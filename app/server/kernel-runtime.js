@@ -464,17 +464,19 @@ export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, var
   }
   function command(args, { helper, selected = resolve() } = {}) {
     if (!Array.isArray(args) || args.some(arg => typeof arg !== "string")) throw new Error("Invalid runtime arguments");
-    if (helper && !["webapp-control", "model-config", "source-check", "backup-kernel"].includes(helper)) throw new Error("Unknown runtime helper");
+    if (!helper && args[0] === "gateway" && args[1] === "run") helper = "managed-web";
+    if (helper && !["webapp-control", "model-config", "source-check", "backup-kernel", "managed-web", "runtime-gc"].includes(helper)) throw new Error("Unknown runtime helper");
     let executable = selected.launcher;
+    const helperArgs = helper === "managed-web" ? ["hermes_cli.main", ...args] : args;
     let argv = [...args];
     if (selected.kind === "source" && helper) {
       const link = path.join(selected.root, ADAPTER);
       if (!lstatSync(link).isSymbolicLink() || realpathSync(link) !== realpathSync(adapter)) throw new Error("Kernel helper adapter is missing or changed");
-      argv = ["--run-module", "fnos_app_runtime", helper, ...args];
+      argv = ["--run-module", "fnos_app_runtime", helper, ...helperArgs];
     } else if (selected.kind === "package") {
       if (missing(selected)) throw Object.assign(new Error(KERNEL_MISSING), { code: "kernel-missing", status: 409 });
       executable = path.join(runtimeRoot, "venv", "bin", "python");
-      argv = helper ? [path.join(appDir, "server", `${helper}.py`), ...args] : ["-m", "hermes_cli.main", ...args];
+      argv = helper ? [path.join(appDir, "server", `${helper}.py`), ...helperArgs] : ["-m", "hermes_cli.main", ...args];
     }
     return { executable, args: argv, cwd: selected.kind === "source" ? selected.root : dataDir, env: environment(selected), selected };
   }

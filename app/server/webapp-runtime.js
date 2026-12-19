@@ -47,7 +47,7 @@ export function createPythonControl({ python, home, env, runtime, log = () => {}
     });
   }
   return {
-    control: (action, payload) => run([helper, "--home", home, action], payload, 30000, true),
+    control: (action, payload, { timeout = 30000 } = {}) => run([helper, "--home", home, action], payload, timeout, true),
     stopGateway: () => run(["-m", "hermes_cli.main", "gateway", "stop"], undefined, 60000, false),
   };
 }

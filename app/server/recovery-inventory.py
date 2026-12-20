@@ -279,7 +279,7 @@ def fields(value):
             "command": command, "log": log or "", "logAvailable": isinstance(log, str)}
 
 
-def scan(stream, size, data_root, extra, user_layout=False):
+def scan(stream, size, extra, user_layout=False):
     if user_layout:
         # 对齐协调器默认保护的顶层 token/选择器；不按深层 basename 过滤。
         extra = [*extra, ".backup.lock", ".monitor_token", "monitor.token", "dashboard.token", "webapp.token",
@@ -332,7 +332,7 @@ def scan(stream, size, data_root, extra, user_layout=False):
                       "目录条目不直接恢复；官方导入按业务文件创建目录" if member.is_dir() or not rel else
                       "官方导入将覆盖此位置的对应业务文件（仍须通过恢复预检）")
             if restore:
-                policy.no_links(data_root / rel, data_root)
+                # 明细只描述归档；实时目标的链接检查留在恢复预检，不能阻断热备份。
                 parent = rel.rsplit("/", 1)[0] if "/" in rel else "."
                 direct = parent
                 while True:
@@ -524,7 +524,7 @@ def execute(spec):
                 except ValueError as error:
                     raise policy_error(error) from None
             try:
-                entries, folders = scan(stream, before.st_size, root, extra, spec.get("userLayout", False))
+                entries, folders = scan(stream, before.st_size, extra, spec.get("userLayout", False))
             except (ValueError, zipfile.BadZipFile) as error:
                 raise policy_error(error) from None
             cache = spec.get("cache") or {}

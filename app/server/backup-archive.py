@@ -86,9 +86,12 @@ def excluded(relative, extra=(), user_layout=False):
                  "runtime", ".runtime", "source", "kernels", ".hermes-current"}
         base = 2 if len(lowered) >= 3 and lowered[0] == "profiles" else 0
         root_entry = lowered[base]
-        # The kernel's package downloads: hard-linked into installs/, so they can never be restored over.
-        downloads = root_entry == "cache" and lowered[base + 1:base + 2] in (["uv"], ["pnpm"], ["partials"])
-        if root_entry in roots or downloads or lowered[-1] in {".backup.lock", "gateway.pid", "cron.pid", "gateway.lock", "processes.json", "gateway_state.json"} or lowered[-1].endswith((".db-wal", ".db-shm", ".db-journal")):
+        # The kernel's package downloads (XDG_CACHE_HOME is .cache): hard-linked into installs/ and
+        # project .venv trees, so they can never be restored over.
+        downloads = root_entry in ("cache", ".cache") and lowered[base + 1:base + 2] in (["uv"], ["pnpm"], ["partials"])
+        # 官方本机导入记录：导入从不恢复它，备份也不带走。
+        import_state = lowered[-2:-1] == ["backups"] and lowered[-1] in {"imports.json", "imports.lock", ".transfer-unfinished"}
+        if root_entry in roots or downloads or import_state or lowered[-1] in {".backup.lock", "gateway.pid", "cron.pid", "gateway.lock", "processes.json", "gateway_state.json"} or lowered[-1].endswith((".db-wal", ".db-shm", ".db-journal")):
             return True
         return any(relative.casefold() == x.casefold() or relative.casefold().startswith(x.casefold() + "/") for x in extra)
     p = parts(relative)
@@ -201,7 +204,7 @@ def inspect_archive(spec, output=None):
         if snapshot and output:
             raise ValueError("snapshot verification does not produce an import ZIP")
         targets, all_names, retained = {}, set(), []
-        total = 0
+        total = linked = 0
         for m in members:
             parts(m.orig_filename)
             if m.orig_filename != m.filename or m.filename in all_names:
@@ -227,7 +230,12 @@ def inspect_archive(spec, output=None):
             targets[key] = m.is_dir()
             if not m.is_dir() and not excluded(rel, extra, spec.get("userLayout", False)):
                 if not snapshot:
-                    no_links(root / rel, root)
+                    try:
+                        no_links(root / rel, root)
+                    except ValueError:
+                        # 现有目标是链接、硬链接或特殊文件：保留现状不覆盖，其余照常恢复。
+                        linked += 1
+                        continue
                 retained.append((m, rel))
         for key in targets:
             components = key.split("/")
@@ -296,8 +304,8 @@ def inspect_archive(spec, output=None):
         raise ValueError("archive changed during preflight")
     result = {"format": FORMAT, "sha256": digest_file(archive), "size": before.st_size,
               "entries": len(members), "files": len(retained), "expandedSize": total,
-              "filtered": len([m for m in members if not m.is_dir()]) - len(retained),
-              "integrity": "crc32+sha256", "prefix": prefix}
+              "filtered": len([m for m in members if not m.is_dir()]) - len(retained) - linked,
+              "linked": linked, "integrity": "crc32+sha256", "prefix": prefix}
     if output:
         result["filteredSha256"] = digest_file(output)
     return result

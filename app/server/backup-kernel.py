@@ -63,7 +63,8 @@ def _user_layout_hooks(backup, home):
     protected_parts = [_hook(backup, name, ()) for name in ("is_proxy_token_path", "is_profile_staging")
                        if hasattr(backup, name)]
 
-    def skipped(rel):
+    def skipped(rel, _root=None):
+        # 官方写入阶段会多传恢复根目录，用来保护本机导入记录；这里由排除策略按名称保护。
         try:
             parts = tuple(normalize(rel))
             rel = "/".join(parts)
@@ -79,8 +80,11 @@ def _user_layout_hooks(backup, home):
             return True
         if policy.excluded(rel, extra, True):
             return True
-        # 受控链接先由排除策略保留；其他目标拒绝链接、硬链接和特殊文件。
-        policy.no_links(home / rel, home)
+        # 受控链接先由排除策略保留；其他链接、硬链接和特殊文件目标保留现状不覆盖，不中断整次导入。
+        try:
+            policy.no_links(home / rel, home)
+        except ValueError:
+            return True
         return False
 
     def classify(member, prefix, *context):

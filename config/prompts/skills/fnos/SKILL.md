@@ -14,14 +14,16 @@ description: "使用 fnos-cli 授权并管理 fnOS 设备的文件、照片、�
 
 首次执行自动下载本机所需的一份固定版本 CLI；提示写入 stderr，成功后复用当前用户缓存。独立执行无需 Node/npm 或全局 CLI。macOS/Linux 需要系统的 curl、gzip、SHA-256 工具（sha256sum 或 shasum）及常用 shell 工具。下载失败、缓存损坏或镜像配置请读[首次运行指南](runtime-setup.md)，按其中步骤恢复后重试原命令。更新 Skill 是显式操作，已有入口不自动升级。
 
-Windows 可在 PowerShell 5.1 或 7 中调用 `scripts/fnos-cli.ps1`；`.cmd` 入口使用系统 Windows PowerShell。按当前 shell 规则传递参数，PowerShell 的 JSON 参数建议用单引号。Windows 使用系统 .NET 下载和解压，不需要 Unix 工具；缺少 PowerShell 或执行策略阻止启动时先处理本机环境，再重试原入口。
+Windows PowerShell 5.1 或 7 请调用 `scripts/fnos-cli.cmd`。它使用系统 Windows PowerShell 并自带执行策略参数，避免直接运行 `.ps1` 时被默认策略拒绝。按当前 shell 规则传递参数，PowerShell 的 JSON 参数建议用单引号。
+
+Git Bash / MSYS2 也必须调用 `scripts/fnos-cli.cmd`。调用前设置 `export MSYS_NO_PATHCONV=1`，也可以设置 `export MSYS2_ARG_CONV_EXCL='*'`。否则 `/vol{n}/...` 会被改写为 Git 安装目录下的 Windows 路径，CLI 会报告 `Unsupported path`。Windows 使用系统 .NET 下载和解压，不需要 Unix 工具。
 <!-- standalone:end -->
 
 ## 授权与连接
 
 登录、profile、连接失败及授权恢复先读[连接入口](entries/trim-shared.md)和 [OAuth 指南](reference/oauth.md)。字段约定见[公共约定](reference/_conventions.md)，模块使用方式见[索引](reference/_index.md)。
 
-1. Agent 在用户指定的目标和 profile 执行 `login --authorize-only --agent-name '<agent 名>'`（Codex 用 `codex`），CLI 自动生成 `{本机名}-{agent 名}`；把返回链接交给用户。
+1. Agent 在用户指定的目标和 profile 执行 `login --authorize-only --agent-name '<agent 名>'`（Codex 用 `codex`），CLI 自动生成 `{本机名}-{agent 名}`（去掉末尾 `.local`，超长名称按 [OAuth 指引](reference/oauth.md) 缩短）；把返回链接交给用户。
 2. 用户自行在浏览器登录并授权，把一次性 code 主动发回。用户无需运行终端。
 3. Agent 在同一执行主机、系统用户、配置环境、profile 和连接参数下执行 `login --code`。确认令牌已保存并执行只读验证后才报告连接成功。
 
@@ -59,4 +61,4 @@ fnos-cli --profile home system info
 
 自然语言搜图使用 `fnos-cli photos search "海边日落" --ai`，或等价的 `photos magic-search`；参数和结果说明见 `reference/photos.md`。
 
-手动 FPK 安装先执行 `app install-fpk <file> --dry-run --yes`；签名风险需要用户审阅后，以 `--accept-package-risk <fingerprint>` 确认当前包，详见 `reference/app-center.md`。
+手动 FPK 安装或升级先执行 `app install-fpk <file> --dry-run --yes`；签名风险需要用户审阅后，以 `--accept-package-risk <fingerprint>` 确认当前包，详见 `reference/app-center.md`。

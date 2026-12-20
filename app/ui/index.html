@@ -444,6 +444,9 @@
     #webappExternalCard .external-switch label[for]{cursor:pointer}
     #webappExternalCard .toggle-switch input:focus-visible+.toggle-track{outline:2px solid var(--accent);outline-offset:2px}
     #webappExternalCard .toggle-switch:has(input:disabled){opacity:.4;cursor:not-allowed}
+    #webappExternalCard .toggle-switch{width:51px;height:31px}
+    #webappExternalCard .toggle-knob{width:27px;height:27px}
+    #webappExternalCard .toggle-switch input:checked~.toggle-knob{transform:translateX(20px)}
     #webappExternalEntry{margin-top:8px}
     #webappExternalEntry[hidden],#webappExternalHostField[hidden]{display:none}
     #webappExternalEntry .upd-password{min-width:0}
@@ -1109,6 +1112,9 @@ body[data-panel-look="glass"] :is(.modal,#channelModal>div){background:linear-gr
 body[data-panel-look="glass"] :is(.modal-overlay,#channelModal){background:var(--panel-overlay)!important;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 body[data-panel-look="glass"] #backupConfirmDialog::backdrop{background:var(--panel-overlay)}
 body[data-panel-look="glass"] .tb-rocker{background:var(--bg1);box-shadow:inset 0 0 0 1px var(--border)}
+body[data-panel-look="glass"] .qq-group-pop{background:#fff;border-color:var(--border2);box-shadow:var(--shadow-lg)}
+body[data-panel-look="glass"][theme-mode="dark"] .qq-group-pop{background:#1c212c}
+body[data-panel-look="glass"] .qq-group-cap{color:var(--text2)}
 .panel-look-toggle{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:32px;padding:0 9px;border:1px solid var(--border);border-radius:9px;background:var(--bg1);color:var(--text2);font:500 12px var(--font);cursor:pointer;white-space:nowrap}
 .panel-look-toggle[aria-pressed="true"]{color:var(--blue);border-color:var(--accent-border);background:var(--accent-bg)}
 .panel-look-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -1241,7 +1247,6 @@ body[data-panel-look="glass"] #folder-dialog .browse-folder .folder-name{display
 body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-height:36px;padding:7px 10px}
 @media(max-width:600px),(pointer:coarse){body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:44px;min-height:44px}}
 
-body[data-panel-look="glass"] #qqGroupPop{background:var(--bg0)}
 #appVersionCard #panelLookToggle{width:32px}
 @media(max-width:600px){#appVersionCard #panelLookToggle{width:44px}}
   </style>

@@ -511,6 +511,9 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     // before import. The private ZIP cannot be swapped through the user ZIP.
     const ready = await helper(ctx, "inspect", { archive: filtered });
     if (ready.sha256 !== checked.filteredSha256 || ready.filtered !== 0) throw fail("archive-changed");
+    const kept = checked.linked + ready.linked;
+    const keptNote = kept ? `${kept} 个文件的现有目标是链接或硬链接，保留现状未覆盖` : "";
+    if (kept) { job.archive.linked = kept; save(); report(keptNote); }
     stage(ctx, "importing", { dataMayBePartial: true });
     await helper(ctx, "guard", { guardPaths, receipt });
     let lines, importError;
@@ -520,12 +523,12 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (guard.protectedFailed.length) throw fail("protected-failed", "保护文件发生变化，恢复失败；已保留持久保护凭据，服务保持停止");
     if (importError) throw importError;
     const mark = lines.map(line => /^Import complete: (\d+) files? restored\b/.exec(line.trim())).find(Boolean);
-    if (!mark || Number(mark[1]) !== checked.files || lines.some(line => /Import incomplete:|Import refused|^Error:/i.test(line.trim()))) {
+    if (!mark || Number(mark[1]) !== ready.files || lines.some(line => /Import incomplete:|Import refused|^Error:/i.test(line.trim()))) {
       throw fail("import-incomplete", "官方导入未确认全部目标成功；可能已恢复部分数据，服务保持停止");
     }
     job.dataMayBePartial = false; save();
     await resume(ctx);
-    job.message = "官方数据导入及保护校验完成，已恢复原服务状态";
+    job.message = "官方数据导入及保护校验完成，已恢复原服务状态" + (keptNote ? `；${keptNote}` : "");
   }
   async function perform(ctx, kind, params) {
     if (kind === "backup") {

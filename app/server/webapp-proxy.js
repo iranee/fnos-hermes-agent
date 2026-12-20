@@ -17,9 +17,7 @@ const PATCH_FILES = {
   "patch.js": "text/javascript; charset=utf-8",
   "bundled-plugins.js": "text/javascript; charset=utf-8",
   "patch.css": "text/css; charset=utf-8",
-  "completion-volume.js": "text/javascript; charset=utf-8",
-  "completion-volume.css": "text/css; charset=utf-8",
-  "360x.js": "text/javascript; charset=utf-8", // 360x
+  "360x.js": "text/javascript; charset=utf-8", // 360x：独立补丁，删除 ui/webapp-patch/360x.js 时删掉本行
 };
 const MAX_PATCHED_HTML_BYTES = 2 * 1024 * 1024;
 
@@ -90,13 +88,11 @@ function patchableHtml(incoming, method) {
 // 补丁脚本插在页面首个 module 脚本之前：defer 脚本与 module 脚本按文档顺序在解析完成后执行，
 // 这样补丁能在上游读取 localStorage 布局状态之前先行写入。
 function injectPatchTags(html, prefix, bundledDefaults) {
-  const css = `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}patch.css">` +
-    `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}completion-volume.css">`;
+  const css = `<link rel="stylesheet" href="${prefix}${PATCH_ROUTE}patch.css">`;
   // 同步执行，确保官方插件 store 的模块初始化先读到默认选择。
   let js = `<script src="${prefix}${PATCH_ROUTE}bundled-plugins.js"${bundledDefaults.includes('fnos-folders') ? ' data-fnos-bundled-plugin="fnos-folders"' : ''}></script>`;
   js += `<script src="${prefix}${PATCH_ROUTE}patch.js" defer></script>`;
-  js += `<script src="${prefix}${PATCH_ROUTE}completion-volume.js" defer></script>`;
-  js += `<script src="${prefix}${PATCH_ROUTE}360x.js" defer></script>`; // 360x
+  js += `<script src="${prefix}${PATCH_ROUTE}360x.js" defer></script>`; // 360x：独立补丁，删除 ui/webapp-patch/360x.js 时删掉本行
   let out = html;
   const head = out.search(/<\/head\s*>/i);
   out = head >= 0 ? out.slice(0, head) + css + out.slice(head) : css + out;

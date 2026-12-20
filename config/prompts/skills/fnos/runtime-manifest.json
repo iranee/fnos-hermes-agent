@@ -2,54 +2,54 @@
   "schema": 1,
   "product": "fnos",
   "command": "fnos-cli",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "githubRepository": "fnnas-labs/fnos-cli-skill",
   "source": {
-    "commit": "a725de5bb3151a51a43c2398c4b3b1c38266417f",
-    "sha256": "3816ac519d086284228d4d9175834425f48b8a8c6e3058d982a5d68718b8e04b"
+    "commit": "dbbc73197013057c44f1a7e332f0b25f1e057c6a",
+    "sha256": "de8e43ab9f8e09972b706568a91bcc0ff765c634e0dd40897714da60a8387a53"
   },
   "assets": {
     "darwin-arm64": {
-      "name": "fnos-cli-0.8.0-darwin-arm64.gz",
-      "size": 3188695,
-      "sha256": "60b34a7b1b9d3135122e08cb15f1ba9ea9348014187c7b0773f52269e86d2b3c",
-      "binarySize": 8112592,
-      "binarySha256": "21f931fd8d5203f8ff57e708470ebeb0c21dd647bc931ad8b7e172f727c9f140"
+      "name": "fnos-cli-0.9.0-darwin-arm64.gz",
+      "size": 3188979,
+      "sha256": "460dbf7f25f40e81a2fd44f370245b60ddaaf0f4adda5a03fcbe1d4ab277721c",
+      "binarySize": 8131056,
+      "binarySha256": "238737a9a7001d4b7abcb4f8ea527db99b7a9d7bc31e7002d9e952c22e97d78e"
     },
     "darwin-x64": {
-      "name": "fnos-cli-0.8.0-darwin-x64.gz",
-      "size": 3266113,
-      "sha256": "f0e078669d71ec9790301fc78ea0bfda97a583347992f92cb97d1a634a7884b5",
-      "binarySize": 8824392,
-      "binarySha256": "11073c90c49bc473a05bfc3f1db8b7aebcffec7e40f7d943dc2502d8f5ac7420"
+      "name": "fnos-cli-0.9.0-darwin-x64.gz",
+      "size": 3272374,
+      "sha256": "2161a62d1d20590947fe61d269aa96ce8bc2ed2fee5ef80c2a0b9b68fd9af7d1",
+      "binarySize": 8845712,
+      "binarySha256": "6857258410d8a4bbac7073e5cab87ade9d7bcb8a571afa87ad2a64ea3cae5cd4"
     },
     "linux-arm64": {
-      "name": "fnos-cli-0.8.0-linux-arm64.gz",
-      "size": 3006291,
-      "sha256": "a5df8b2b7193004990c13f98290d974d41346efc9ccb33f2cdd49bb8a0daf784",
-      "binarySize": 6602240,
-      "binarySha256": "de9d7e8e3c16b92e4e06a7766b9807f965071ebc0bc98f6ab8b31def9590fb83"
+      "name": "fnos-cli-0.9.0-linux-arm64.gz",
+      "size": 2994318,
+      "sha256": "cf140e20a5aa05d5ceb294873fd5ddf05e32e332c41c01fd09b36d10428c4f3e",
+      "binarySize": 6578464,
+      "binarySha256": "5a5967cd71d7484576cb2c148a963ce2f03960926f2c69084a25152b0b2b461f"
     },
     "linux-x64": {
-      "name": "fnos-cli-0.8.0-linux-x64.gz",
-      "size": 3142426,
-      "sha256": "777dad2591d88946176ae330337c8205f2b509b1eba0d8f568931855d4d9ea44",
-      "binarySize": 7670912,
-      "binarySha256": "d8d9c7f2040c1a8622f604ad25b1abc4cb0ccdc3d3a536c0c9fe2d43cab28abe"
+      "name": "fnos-cli-0.9.0-linux-x64.gz",
+      "size": 3145531,
+      "sha256": "944c005a8250efd134077a8b98633c23cebbd1308376678e1e4dfabc15ecf25e",
+      "binarySize": 7689136,
+      "binarySha256": "54dd113f94eac6f56f218c9ec17cf0c572dfec1eb7bb66d62a8651b23446802b"
     },
     "windows-arm64": {
-      "name": "fnos-cli-0.8.0-windows-arm64.gz",
-      "size": 2751875,
-      "sha256": "5e3904c606a37f8e349431b6432686f1dfa350a5ff368b0d4891da40b2334ed0",
-      "binarySize": 5715968,
-      "binarySha256": "bcccce23ff4db59e3bd722b78bfe2aa27028cd82e00a022949f9c28fbbc67dc6"
+      "name": "fnos-cli-0.9.0-windows-arm64.gz",
+      "size": 2751358,
+      "sha256": "5f9af812e616a531f244c07643ac4d76c02109ec82174a3c75a23355ba7cc2bf",
+      "binarySize": 5717504,
+      "binarySha256": "4113b1ea64b65a37ffb9571be0382269b9be9930cc4261bda74fd68a3add0ff9"
     },
     "windows-x64": {
-      "name": "fnos-cli-0.8.0-windows-x64.gz",
-      "size": 2873184,
-      "sha256": "2a16522ed2efc24c617f495b9de03b73e8005cfcd40ecacd62c65ebb77517145",
-      "binarySize": 6796800,
-      "binarySha256": "34ef4a0ddb7c8bc8fd6ddb5164d05735fa5a675e37220483b15df81de73ce453"
+      "name": "fnos-cli-0.9.0-windows-x64.gz",
+      "size": 2876186,
+      "sha256": "71cbeb6453285161ed2afe8dce6aa97f5edb62697e35d3700d65e30e2fb06dcf",
+      "binarySize": 6798848,
+      "binarySha256": "6de7c269f6b322ebd8d7abd41df5a24c8a1bc1d033b4ae35db7998a6875e7f7e"
     }
   }
 }

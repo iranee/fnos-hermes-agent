@@ -248,10 +248,7 @@ function kernelAutoStartAllowed() {
     return false;
   }
   kernelMissingNoted = false;
-  try {
-    const status = kernelUpdateJob.status();
-    return !status.storageError && !status.job?.recoveryRequired;
-  } catch { return false; }
+  return true;
 }
 
 // ─── Node.js 运行时探测（hermes TUI 需要 node。版本在安装期由 install_callback 固定） ───
@@ -938,10 +935,8 @@ const folderFeature = createFolderFeature({
       return result;
     } },
     dataDir: DATA_DIR, recovery: runtimeRecovery, userLayout: true, run: runKernelProcess,
-    updateBusy: () => {
-      const state = kernelUpdateJob.status();
-      return kernelUpdateJob.busy() || !!state.storageError || !!state.job?.recoveryRequired;
-    },
+    // 只有更新真在跑才挡备份；上次更新失败后要能重新备份、再更新。
+    updateBusy: () => kernelUpdateJob.busy(),
     stopping: () => shuttingDown,
     readWebappEnabled: async () => (await instanceControl("settings")).enabled,
     log: text => log(`[backup] ${text}`),

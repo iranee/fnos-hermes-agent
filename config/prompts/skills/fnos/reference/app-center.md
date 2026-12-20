@@ -39,9 +39,9 @@
 | `app update-cancel <taskId>` | 取消应用中心更新任务 | 成功消息 |
 | `app install <appName>` | 按名称和版本下载并安装应用中心软件包 | 成功消息 |
 | `app install <appName> --dry-run` | 下载并检查应用中心软件包，不启动安装 | 成功消息 |
-| `app install-fpk <localFile.fpk>` | 上传并安装本地 FPK 软件包 | 成功消息 |
-| `app install-fpk --remote-path /vol.../*.fpk` | 安装已保存在 NAS 上的 FPK 软件包 | 成功消息 |
-| `app install-fpk <localFile.fpk> --dry-run` / `--remote-path ... --dry-run` | 检查 FPK 软件包，不启动安装 | JSON 计划 |
+| `app install-fpk <localFile.fpk>` | 上传并安装或升级本地 FPK 软件包 | 成功消息 |
+| `app install-fpk --remote-path /vol.../*.fpk` | 安装或升级已保存在 NAS 上的 FPK 软件包 | 成功消息 |
+| `app install-fpk <localFile.fpk> --dry-run` / `--remote-path ... --dry-run` | 检查 FPK 软件包，不启动安装或升级 | JSON 计划 |
 | `app update <appName>` | 下载并将已安装应用更新到目标版本 | 成功消息 |
 | `app update <appName> --dry-run` | 下载并检查应用中心更新，不启动更新 | 成功消息 |
 | `app start <appName>` | 启动已安装应用 | 成功消息 |
@@ -132,7 +132,7 @@ OpenAPI 用户授权写命令要求 `--yes` 和具体 `/vol...` 路径。这些�
 
 对 `app install`、`app update` 和 `app install-fpk`，建议提供 `--volume-id`。省略时 CLI 读取应用中心系统配置，使用 `downloadAndInstallVolumeID`，并以 `volumeID` 作为兼容后备。该值必须为正数；没有可用默认卷时拒绝执行并要求提供 `--volume-id`。
 
-风险较高的手动安装前，先运行 `app install-fpk <localFile.fpk> --volume-id <volumeId> --dry-run --yes`。预演仍上传本地 FPK 供应用中心解析，随后读取安装信息并执行 CLI 安全检查，但不调用 `/app-center/v1/install/task`。
+风险较高的手动安装或升级前，先运行 `app install-fpk <localFile.fpk> --volume-id <volumeId> --dry-run --yes`。预演仍上传本地 FPK 供应用中心解析，随后读取安装或升级信息并执行 CLI 安全检查，但不调用 `/app-center/v1/install/task` / `/app-center/v1/update/task`。
 
 NAS 上已有的 FPK 使用 `app install-fpk --remote-path /vol.../*.fpk --dry-run --yes`。路径必须是具体 `/vol...` 路径、以 `.fpk` 结尾，远程文件不得大于 10GB。CLI 在创建应用中心远程软件包任务前检查远程文件属性。
 
@@ -176,7 +176,7 @@ CLI 拒绝以下需要应用中心界面决策的情况：
 | 云端安装/更新预演通过 | 显示成功消息，不启动安装/更新任务 | 检查应用/版本/软件包/卷后再去掉 `--dry-run` 执行 |
 | FPK 上传失败 | 报告上传任务 ID 和上传上下文 | 检查软件包有效性和目标卷 |
 | FPK 上传返回 `20001` | 报告存储不可用诊断及原始响应 | 检查所选卷是否存在、已挂载且健康 |
-| FPK 预演通过 | 输出 JSON 计划，不启动安装任务 | 检查应用/版本/软件包/卷后再去掉 `--dry-run` 执行 |
+| FPK 预演通过 | 输出 JSON 计划，不启动安装或升级任务 | 检查应用/版本/软件包/卷后再去掉 `--dry-run` 执行 |
 | 远程 FPK 路径或大小无效 | 在应用中心下载任务前拒绝 | 使用具体 `/vol.../*.fpk` 路径和不大于 10GB 的文件 |
 | 缺少默认安装卷 | 在下载/安装任务前拒绝 | 传入 `--volume-id` 或配置应用中心默认下载/安装卷 |
 | `set-sys` 字段校验失败 | 在网络请求前拒绝 | 修正字段类型、枚举、卷 ID 或更新时间窗口 |
@@ -243,3 +243,7 @@ CLI 拒绝以下需要应用中心界面决策的情况：
 ```
 
 dry-run 仍会上传/解析软件包，但不启动安装。错误指纹即使在 dry-run 下也会被拒绝。缺少可用指纹时使用支持校验协议的服务端或应用中心界面。遇到 `10900` 时停止，重新 dry-run 并交由用户确认当前结果；不自动复用旧指纹。接受风险不会把未签名的包变成可信签名。
+
+## 手动 FPK 升级
+
+本地上传和 NAS 路径均用 `app install-fpk`。已安装时仅在 `installedInfo.canUpgrade=true` 时升级，否则停止。非 root 升级沿用原安装卷，数据卷默认同安装卷。先用 `--dry-run --yes` 核对 `operation`（`install` 或 `update`）、版本和签名风险，按上文用 `--accept-package-risk` 确认指纹。预演不启动安装或升级任务。升级请求使用 `updateVersion`。

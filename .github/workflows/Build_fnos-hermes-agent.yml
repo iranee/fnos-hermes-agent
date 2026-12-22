@@ -8,9 +8,8 @@ on:
         required: false
         type: string
       version:
-        description: '应用版本：x.y.z，也可附加序号；默认填写当前版本'
+        description: '应用版本：x.y.z，也可附加序号；留空使用 manifest 里的版本'
         required: false
-        default: '1.0.7'
         type: string
 
 permissions:

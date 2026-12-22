@@ -129,7 +129,7 @@ export function createRecoveryInventory({ dataDir, storage, run = runKernelProce
           cwd: path.dirname(HELPER), signal: context.signal,
           env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1",
             ...(context.token ? { FNOS_BACKUP_JOB_TOKEN: context.token } : {}) },
-          timeoutMs: 2 * 60 * 60 * 1000, maxBuffer: 24 * 1024 * 1024,
+          timeoutMs: 2 * 60 * 60 * 1000, maxBuffer: 64 * 1024 * 1024,
           onLine(line, stream) {
             // 完整单页 JSON 可能大于 runner 的行长限制，只解析其完整 stdout。
             if (stream !== "stderr" && typeof line === "string" && line.startsWith('{"error":') && Buffer.byteLength(line) < 4096) errorLine = line;

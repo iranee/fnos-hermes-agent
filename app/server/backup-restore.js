@@ -35,11 +35,11 @@ async function sha256(file, expected = fs.lstatSync(file)) {
   } finally { fs.closeSync(fd); }
 }
 const copy = value => JSON.parse(JSON.stringify(value));
+// 普通备份不碰正在用的资料，不暂停服务，被打断后也没有需要核查的现场。
 const sizeText = n => n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(2)} GB` :
   n >= 2 ** 20 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`;
-// 普通备份不碰正在用的资料，不暂停服务，被打断后也没有需要核查的现场。
 const keepsServices = kind => kind === "backup";
-const interruptedNote = (when = "") => `${when}备份被中断，没有生成备份；服务不受影响，可以重新备份`;
+const interruptedNote = (_kind, when = "") => `${when}备份被中断，没有生成备份；服务不受影响，可以重新备份`;
 
 /**
  * Service-only API; no HTTP routes or shared-storage implementation.
@@ -49,10 +49,10 @@ const interruptedNote = (when = "") => `${when}备份被中断，没有生成备
  * maintenance.pause() owns idle checking and stopping Gateway;
  * resume(null) releases its internal reservation WITHOUT starting services.
  */
-export function createBackupRestore({ runtime, maintenance, dataDir, storage, recovery, userLayout = false,
+export function createBackupRestore({ runtime, maintenance, dataDir, storage, recovery,
   run = runKernelProcess, updateBusy = () => false, stopping = () => false,
   readWebappEnabled, log = () => {}, protectedPaths = [],
-  inventory = createRecoveryInventory({ dataDir, storage, protectedPaths, userLayout }) }) {
+  inventory = createRecoveryInventory({ dataDir, storage, protectedPaths, userLayout: true }) }) {
   if (typeof dataDir !== "string" || !path.isAbsolute(dataDir)) throw new TypeError("dataDir must be absolute");
   dataDir = path.resolve(dataDir);
   const protectedSet = new Set(DEFAULT_PROTECTED);
@@ -142,7 +142,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
           if (job?.state === "running") {
             const hot = keepsServices(job.kind);
             Object.assign(job, { state: "interrupted", stage: "interrupted", finishedAt: Date.now(), recoveryRequired: !hot,
-              error: hot ? interruptedNote("上次") :
+              error: hot ? interruptedNote(job.kind, "上次") :
                 "上次操作未完成；服务启动保持阻断，请重试恢复、重建或明确确认", errorCode: "interrupted" });
             save();
           }
@@ -191,7 +191,8 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     }
     return saved;
   }
-  function status() { return { ...maintenanceStatus(), runtime: runtimeStatus(), verifiedBackup: verifiedBackupStatus() }; }
+  function status() { return { ...maintenanceStatus(), runtime: runtimeStatus(),
+    verifiedBackup: verifiedBackupStatus() }; }
   function checkSignal(ctx) {
     if (stopped || stopping() || ctx.controller.signal.aborted) throw fail("interrupted", "操作已中断，服务不会自动启动");
   }
@@ -250,14 +251,14 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     } else throw fail("kernel-command-unsupported", "无法安全适配当前官方内核命令，请先重建匹配源码");
     c.env = { ...c.env, PYTHONPATH: [HERE, c.env?.PYTHONPATH].filter(Boolean).join(path.delimiter),
       HOME: dataDir, USERPROFILE: dataDir, HERMES_HOME: dataDir,
-      PYTHONDONTWRITEBYTECODE: "1", FNOS_BACKUP_USER_LAYOUT: userLayout ? "1" : "0",
+      PYTHONDONTWRITEBYTECODE: "1", FNOS_BACKUP_USER_LAYOUT: "1",
       FNOS_BACKUP_PROTECTED_PATHS: JSON.stringify([...protectedSet]) };
     return c;
   }
   async function helper(ctx, operation, spec) {
     checkSignal(ctx);
     const request = path.join(paths.stateDir, `backup-${randomUUID()}.request`);
-    saveJSON(request, { dataDir, stateDir: paths.stateDir, protectedPaths: [...protectedSet], userLayout, ...spec }, true);
+    saveJSON(request, { dataDir, stateDir: paths.stateDir, protectedPaths: [...protectedSet], userLayout: true, ...spec }, true);
     let stdout = "", detail = "";
     try {
       // Isolated system Python; NEVER runtime.command(), PYTHONPATH or a venv.
@@ -410,8 +411,11 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
         complete: true, sha256: sidecar.sha256, command: `私有数据 ZIP 备份 ${JSON.stringify(dataDir)} → ${JSON.stringify(file)}`,
         log: lines.join("\n") }, { token: ctx.held.token, signal: ctx.controller.signal });
     } catch (error) {
-      if (error.code === "process-cleanup") ctx.retainLock = true;
-      throw error;
+      if (error.code === "process-cleanup") { ctx.retainLock = true; throw error; }
+      checkSignal(ctx);
+      // ZIP 已校验并发布；明细记录只存日志和概要，写不进去不该让这份备份作废。
+      ctx.recordNote = `备份文件已校验并保存，明细记录未写入：${redact(String(error.message || error.code || "未知原因"))}`;
+      job.output = [...job.output.split("\n"), ctx.recordNote].slice(-200).join("\n");
     }
     checkSignal(ctx);
     if (safety) { job.safetyBackup = name; save(); }
@@ -534,8 +538,9 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (kind === "backup") {
       await privateBackup(ctx);
       if (params.keep !== undefined) await retainBackups(ctx, params.keep);
-      job.message = params.keep === undefined ? "已经完成数据备份，并校验备份文件" :
-        `私有数据备份完成，保留最近 ${params.keep} 份可信普通备份，本次清理 ${job.retention.deleted} 份；旧格式、保险及未知备份未清理`;
+      job.message = (params.keep === undefined ? "已经完成数据备份，并校验备份文件" :
+        `私有数据备份完成，保留最近 ${params.keep} 份可信普通备份，本次清理 ${job.retention.deleted} 份；旧格式、保险及未知备份未清理`) +
+        (ctx.recordNote ? `；${ctx.recordNote}` : "");
       return;
     }
     if (kind === "restore") { await restore(ctx, params.name, params.fingerprint); return; }
@@ -567,7 +572,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
       const hot = keepsServices(kind);
       Object.assign(job, { failedStage: job.stage, state: interrupted ? "interrupted" : "failed", stage: interrupted ? "interrupted" : "failed",
         finishedAt: Date.now(), message: "",
-        error: hot && interrupted ? interruptedNote() : redact(e.message || e.code || "操作失败"),
+        error: hot && interrupted ? interruptedNote(kind) : redact(e.message || e.code || "操作失败"),
         errorCode: e.code || "operation-failed",
         recoveryRequired: Boolean((interrupted && !hot) || ctx.paused || ctx.previousGate || job.dataMayBePartial || e.recoveryRequired || ctx.retainLock) });
       try { save(); } catch (writeError) {

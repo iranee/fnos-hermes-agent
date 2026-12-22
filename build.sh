@@ -3,9 +3,8 @@
 # build.sh — 在 Linux（含 WSL）上打包 fnOS Hermes Agent 在线安装版的 .fpk
 # =============================================================================
 #
-# 用法:  ./build.sh                 # 三段版本不变；带序号时自动 +1
-#        ./build.sh --no-bump       # 沿用 manifest 当前版本号
-#        ./build.sh --version 1.0.1 # 换内核版本时必须指定
+# 用法:  ./build.sh                         # 使用 manifest 当前版本，序号不自动增加
+#        ./build.sh --version "$PKG_VERSION" # 使用指定安装包版本
 #        ./build.sh --check-only    # 校验源码/TUI、私有库/许可与 fnos-cli Skill，不写版本、不打包
 #
 # 输出: dist/fnos-<app>_v<版本>_all.fpk 与 dist/fnos-<app>_v<版本>_upgrade_all.fpk。
@@ -45,14 +44,12 @@ warn()  { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
 die()   { printf '\033[0;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 step()  { printf '\n\033[1;34m== %s ==\033[0m\n' "$*"; }
 
-BUMP=1
 VERSION_OVERRIDE=""
 CHECK_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --no-bump) BUMP=0; shift ;;
-        --version) VERSION_OVERRIDE="${2:?--version 需要参数}"; BUMP=0; shift 2 ;;
-        --version=*) VERSION_OVERRIDE="${1#*=}"; BUMP=0; shift ;;
+        --version) VERSION_OVERRIDE="${2:?--version 需要参数}"; shift 2 ;;
+        --version=*) VERSION_OVERRIDE="${1#*=}"; shift ;;
         --check-only) CHECK_ONLY=1; shift ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) die "未知参数: $1" ;;
@@ -226,11 +223,6 @@ VERSION="${VERSION_OVERRIDE:-$CURRENT_VERSION}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-([0-9]+)(-[BC])?)?$ ]] || die "版本号格式应为 x.y.z 或 x.y.z-N: $VERSION"
 if [[ -n "$VERSION_OVERRIDE" ]]; then
     [[ "${VERSION%%-*}" == "$CORE_VERSION" ]] || die "指定版本 $VERSION 与内核 $HERMES_VERSION 不一致"
-elif [[ "$BUMP" == 1 && -n "${BASH_REMATCH[2]:-}" ]]; then
-    SERIAL="${BASH_REMATCH[2]}"
-    SUFFIX="${BASH_REMATCH[3]:-}"
-    SERIAL=$(printf '%0*d' "${#SERIAL}" $(( 10#$SERIAL + 1 )))
-    VERSION="$CORE_VERSION-$SERIAL$SUFFIX"
 fi
 info "本次版本: $VERSION"
 FULL_FPK_NAME=$(fpk_name full)
@@ -411,12 +403,6 @@ SERIAL_OUT="${SERIAL_OUT##*-}"
 printf 'APP_VERSION=%s\nAPP_BUILD_DATE=%s\nAPP_BUILD_SERIAL=%s\nAPP_BUILD_TIME=%s\n' "$VERSION" "$TODAY_ISO" "$SERIAL_OUT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     > "$ROOT/config/bootstrap/app-version.env"
 [[ "$(manifest_get version)" == "$VERSION" ]] || die "manifest 版本写入失败"
-# GitHub 手动构建的版本输入框默认值只能是字面量，这里跟着写成当前版本（表单里仍可改）。
-WORKFLOW_FILE="$ROOT/.github/workflows/Build_fnos-hermes-agent.yml"
-if [[ -f "$WORKFLOW_FILE" ]] && ! grep -qxF "        default: '$VERSION'" "$WORKFLOW_FILE"; then
-    sed -i "/^      version:\$/,/^        type:/ s/^\(        default: \)'[^']*'/\1'$VERSION'/" "$WORKFLOW_FILE"
-    grep -qxF "        default: '$VERSION'" "$WORKFLOW_FILE" || die "工作流的版本默认值写入失败: $WORKFLOW_FILE"
-fi
 info "manifest 与 app-version.env 已写为 $VERSION"
 CONFIG_PIN_TEXT=$(printf 'HERMES_VERSION=%s\nHERMES_COMMIT=%s\nHERMES_TAG=%s' "$HERMES_VERSION" "$HERMES_COMMIT" "$HERMES_TAG")
 if [[ "$(cat -- "$CONFIG_PIN" 2>/dev/null || true)" != "$CONFIG_PIN_TEXT" ]]; then

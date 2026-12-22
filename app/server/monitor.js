@@ -934,7 +934,7 @@ const folderFeature = createFolderFeature({
       if (args[0]) await refreshHermesVersion();
       return result;
     } },
-    dataDir: DATA_DIR, recovery: runtimeRecovery, userLayout: true, run: runKernelProcess,
+    dataDir: DATA_DIR, recovery: runtimeRecovery, run: runKernelProcess,
     // 只有更新真在跑才挡备份；上次更新失败后要能重新备份、再更新。
     updateBusy: () => kernelUpdateJob.busy(),
     stopping: () => shuttingDown,

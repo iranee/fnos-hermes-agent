@@ -1,5 +1,6 @@
 appname               = hermes-agent
-version               = 1.0.7
+version               = 1.0.8
+os_min_version        = 1.2.0401
 install_dep_apps      = nodejs_v26
 display_name          = "Hermes Agent"
 desc                  = "Hermes Agent 开源 AI Agent，支持多平台消息网关、内置学习循环、技能系统和 MCP 扩展。通过飞牛应用中心安装，使用官方 WebApp 对话与工具审批；重装时保留已有用户数据。<br/><br/><strong>核心能力：</strong><br/>• 多模型支持：OpenAI、Anthropic、Kimi、MiniMax 等<br/>• 消息平台：微信ClawBot、QQ Bot、飞书、WhatsApp、Telegram 等<br/>• 定时任务：自然语言描述的自动化调度<br/>• 持久记忆：跨会话学习和技能进化<br/>• MCP 扩展：连接 GitHub 等外部工具<br/>• 外部访问：设置页可打开开关，让局域网内的设备访问 WebApp 和远程网关（9120 端口）；默认关闭，仅开放端口，不含反向代理和 HTTPS<br/><br/><strong>免责声明：</strong><br/>本应用仅作为服务集成工具，不对 Hermes Agent 软件本身的安全性、稳定性作任何保证。使用过程中产生的所有风险由用户自行承担。"
@@ -12,5 +13,5 @@ distributor_url       = https://github.com/iranee/fnos-hermes-agent
 desktop_uidir         = ui
 desktop_applaunchname = hermes-agent.Application
 micro_app             = true
-changelog             = "<b>应用版本：1.0.7</b><br><b>WebApp：v1.0.7</b><br><br><b>新增</b><li>内核更新到官方 v1.0.7。</li><li>完成提示音量滑块改用官方 v1.0.7 自带的滑块，控制面板不再重复放一个。</li><br><b>调整</b><li>设置页“允许其他设备访问 WebApp／远程网关”的开关调大，与 iPhone 上的开关一样大。</li><br><b>修复</b><li>备份里有硬链接文件时不再校验失败。</li><li>内核更新失败后不再锁住备份和自动启动。</li><li>玻璃外观下，QQ 群二维码弹窗改为不透明，边框和文字都能看清。</li><li>一些其他优化。</li>"
+changelog             = "<b>应用版本：1.0.8</b><br><b>WebApp：v1.0.8</b><br><br><b>新增</b><li>内核更新到官方 v1.0.8。</li><li>已配置的模型服务打开编辑窗时自动获取在线模型列表，同一配置不重复请求。</li><br><b>修复</b><li>修复文件数量或体积较大时备份失败的问题。</li><li>备份跳过各层目录中的运行依赖，减少备份体积。</li><li>备份明细写入失败时，已保存的备份仍可使用。</li>"
 checksum              = 

@@ -1,7 +1,7 @@
 """仅列出官方 ZIP、计算指纹和写明细伴随记录；绝不解压或导入业务文件。
 
-边界：中央目录 64 MiB / 100000 项，路径总量 16 MiB，目录列表 8 MiB，
-伴随记录 64 MiB，日志 UTF-8 1 MiB，单页 1..200。超限明确报错，不截断。
+边界：文件数、总量、单文件上限与备份策略模块共用同一份 LIMITS；
+日志 UTF-8 1 MiB，单页 1..200。超限明确报错并写明实际数字，不截断。
 """
 import ctypes
 from datetime import datetime, timezone
@@ -24,12 +24,10 @@ policy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(policy)
 
 OWNER = "fnos-recovery-inventory-v1"
-MAX_ENTRIES = 100000
+# 只用于读回伴随记录：旧版本写的记录带完整文件清单，最大 64 MiB。
 MAX_RECORD = 64 * 1024 * 1024
 MAX_LOG = 1024 * 1024
 MAX_REQUEST = 8 * 1024 * 1024
-MAX_PATHS = 16 * 1024 * 1024
-MAX_FOLDERS = 8 * 1024 * 1024
 HASH = re.compile(r"[a-f0-9]{64}\Z")
 NOTICE = ("官方 import 仅覆盖归档中对应的业务文件，不删除归档中没有的其他内容；"
           "源码、运行环境、锁、选择器及受保护 token 不恢复。此处仅检查目录和 SHA256，"
@@ -58,16 +56,18 @@ POLICY_REASONS = {
     "multi-disk ZIP or trailing/invalid data": "ZIP 为多卷或含尾部无效数据",
     "invalid ZIP64 locator": "ZIP64 定位记录无效",
     "invalid ZIP64 directory": "ZIP64 中央目录无效",
-    "central directory limit exceeded": "ZIP 中央目录超过安全上限",
     "invalid central directory": "ZIP 中央目录损坏",
-    "central directory entry limit exceeded": "ZIP 中央目录条目超过安全上限",
+    "invalid central directory entry": "ZIP 中央目录条目与声明不符，或文件名超过 4096 字节",
     "central directory count mismatch": "ZIP 中央目录条目数与声明不符",
+    "empty archive": "ZIP 中没有任何文件",
 }
 
 
 def policy_error(error):
     if isinstance(error, InventoryError):
         return error
+    if isinstance(error, policy.LimitExceeded):
+        return InventoryError("inventory-limit", str(error))
     if isinstance(error, zipfile.BadZipFile):
         return InventoryError("archive-invalid", POLICY_REASONS.get(str(error), "ZIP 文件损坏或不是有效的 ZIP 归档"))
     if isinstance(error, ValueError):
@@ -295,10 +295,9 @@ def scan(stream, size, extra, user_layout=False):
     # directory_budget 只接受文件名：使用独立函数对象注入 open，绝不改共享策略模块。
     import types
     budget = types.FunctionType(policy.directory_budget.__code__, dict(policy.directory_budget.__globals__, open=lambda *_: View()))
-    budget(None, size, dict(policy.LIMITS, entries=MAX_ENTRIES))
+    budget(None, size, policy.LIMITS)
     stream.seek(0)
     entries, targets, names, folders = [], {}, set(), {}
-    path_bytes, folder_bytes = 0, 0
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
         prefix = policy.detect_prefix([m.filename for m in members])
@@ -313,9 +312,6 @@ def scan(stream, size, extra, user_layout=False):
             if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or member.external_attr & 0x400:
                 fail("archive-invalid", "归档包含链接、重解析点或特殊文件")
             rel = policy.mapped(member.filename, prefix).rstrip("/")
-            path_bytes += len(member.filename.encode("utf-8")) + len(rel.encode("utf-8"))
-            if path_bytes > MAX_PATHS:
-                fail("inventory-limit", "归档路径总量超过 16 MB")
             if rel:
                 policy.parts(rel)
                 key = unicodedata.normalize("NFC", rel).casefold()
@@ -337,9 +333,6 @@ def scan(stream, size, extra, user_layout=False):
                 direct = parent
                 while True:
                     if parent not in folders:
-                        folder_bytes += len(parent.encode("utf-8")) + 32
-                        if folder_bytes > MAX_FOLDERS or len(folders) >= MAX_ENTRIES:
-                            fail("inventory-limit", "恢复目录列表超过 8 MB 或 100000 项")
                         folders[parent] = 0
                     if parent == direct:
                         folders[parent] += 1
@@ -424,14 +417,7 @@ def save_record(directory, name, value, verify):
         with os.fdopen(fd, "wb") as output:
             if os.name != "nt":
                 os.fchmod(output.fileno(), 0o600)
-            size = 0
-            encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
-            for chunk in encoder.iterencode(value):
-                data = chunk.encode("utf-8")
-                size += len(data)
-                if size > MAX_RECORD:
-                    fail("inventory-limit", "完整明细记录超过 64 MB，未保存日志")
-                output.write(data)
+            output.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
             output.flush()
             os.fsync(output.fileno())
         verify()
@@ -560,9 +546,10 @@ def execute(spec):
                     source = "record" if info["createdAt"] is not None else "file-mtime"
                     if info["createdAt"] is None:
                         info["createdAt"] = mtime
+                    # 文件清单不入记录：详情每次都从 ZIP 重新读取，记录只留日志和概要。
                     saved = {"schema": 1, "owner": OWNER, "name": name, "sha256": fingerprint, "fingerprint": fingerprint,
                              "archiveSignature": sig, "createdAtSource": source, **info,
-                             "entries": entries, "folders": folders, "totalEntries": len(entries),
+                             "totalEntries": len(entries),
                              "excludedCount": sum(not e["willRestore"] for e in entries)}
                     save_record(directory, name, saved, verify)
                 result = {"name": name, "fingerprint": fingerprint, "logAvailable": info["logAvailable"], "totalEntries": len(entries)}

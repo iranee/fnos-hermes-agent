@@ -878,8 +878,6 @@ def collect(data, owned=False):
                 discard(root / name, removed)
     if removed:
         print(f'[清理] 已删除 {len(removed)} 项不再使用的旧源码和旧环境：{"、".join(removed)}')
-    else:
-        print('[清理] 没有需要清理的旧源码和旧环境。')
     return True
 
 

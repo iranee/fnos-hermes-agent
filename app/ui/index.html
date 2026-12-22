@@ -444,9 +444,9 @@
     #webappExternalCard .external-switch label[for]{cursor:pointer}
     #webappExternalCard .toggle-switch input:focus-visible+.toggle-track{outline:2px solid var(--accent);outline-offset:2px}
     #webappExternalCard .toggle-switch:has(input:disabled){opacity:.4;cursor:not-allowed}
-    #webappExternalCard .toggle-switch{width:51px;height:31px}
-    #webappExternalCard .toggle-knob{width:27px;height:27px}
-    #webappExternalCard .toggle-switch input:checked~.toggle-knob{transform:translateX(20px)}
+    #webappExternalCard .toggle-switch{width:44px;height:26px}
+    #webappExternalCard .toggle-knob{width:22px;height:22px}
+    #webappExternalCard .toggle-switch input:checked~.toggle-knob{transform:translateX(18px)}
     #webappExternalEntry{margin-top:8px}
     #webappExternalEntry[hidden],#webappExternalHostField[hidden]{display:none}
     #webappExternalEntry .upd-password{min-width:0}
@@ -454,7 +454,7 @@
     #webappExternalEntry .upd-password .btn{width:72px;min-width:72px;flex:0 0 72px;justify-content:center;padding:4px 8px;font-size:12px}
     #webappExternalCard .upd-field input,#webappExternalCard .upd-field select{background-color:var(--bg2)}
     #webappExternalLayout{display:grid;grid-template-columns:minmax(0,1fr) 217px;align-items:center;padding:12px;border:1px solid var(--border-subtle);border-radius:var(--radius);background:var(--bg1)}
-    #webappExternalLayout .external-switch{grid-area:1/1;min-width:0;gap:8px;line-height:1.6;padding-right:12px}
+    #webappExternalLayout .external-switch{grid-area:1/1;min-width:0;gap:12px;justify-content:space-between;line-height:1.6;padding-right:12px}
     #webappExternalCard #webappExternalSave{grid-area:1/2;justify-self:end;width:200px;min-width:0;white-space:nowrap;justify-content:center;transform:none}
     #webappExternalFields{grid-area:2/1;align-self:stretch;display:grid;gap:8px;margin-top:12px;padding:12px 16px 0 0;border-top:1px solid var(--border-subtle)}
     #webappExternalPasswordActions{grid-area:2/2;align-self:stretch;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:8px;align-items:end;margin-top:12px;padding:12px 0 0 16px;border-top:1px solid var(--border-subtle);border-left:1px solid var(--border-subtle)}
@@ -1492,12 +1492,12 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
             <div class="card-body">
               <div class="external-layout" id="webappExternalLayout">
                 <div class="external-switch">
+                  <label for="webappExternalEnabled">允许其他设备访问 WebApp / 远程网关</label>
                   <label class="toggle-switch">
                     <input type="checkbox" id="webappExternalEnabled" onchange="editWebappExternal()" disabled>
                     <div class="toggle-track"></div>
                     <div class="toggle-knob"></div>
                   </label>
-                  <label for="webappExternalEnabled">允许其他设备访问 WebApp / 远程网关</label>
                 </div>
                 <button class="btn" id="webappExternalSave" type="button" onclick="saveWebappExternal()" disabled>保存</button>
                 <fieldset class="upd-fieldset" id="webappExternalFields" disabled aria-label="外部访问账号" hidden>
@@ -1635,7 +1635,7 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
               <button class="btn" onclick="settingsAddLocalModel()">添加本地模型</button>
               <button class="btn btn-go" onclick="settingsAddProvider()">添加模型服务</button>
             </div>
-            <p>直接读取 Hermes 当前配置。远程列表仅在点击测试时获取。</p>
+            <p>直接读取 Hermes 当前配置。在线模型列表可在编辑窗中自动获取，也可手动重新获取。</p>
             <p id="modelFallbackSummary">回退配置读取中</p>
             <div id="modelPageNotice" role="status" aria-live="polite"></div>
             <div class="model-tabs" aria-label="模型服务分类">
@@ -4594,8 +4594,10 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
         return '<option value="' + escapeHtml(modelIdentity(p)) + '">' + escapeHtml(modelDisplayName(p)) + '</option>';
       }).join('');
   }
+  // 同一模型只列一行：目录里的在前，在线多出来的排在最后；标签写明在线核对结果。
   function settingsPopulateModelOptions(provider, remote){
     var p = provider || {}, models = new Map();
+    var online = remote && !remote.error && Array.isArray(remote.ids) ? remote.ids : null;
     function group(label, ids){
       (ids || []).forEach(function(id){
         if(typeof id !== 'string' || !id) return;
@@ -4603,11 +4605,19 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
         models.get(id).add(label);
       });
     }
-    group('已填模型', [modelElement('modelInput').value.trim()]);
+    var typed = modelElement('modelInput').value.trim();
+    if(typed !== p.model) group('已填模型', [typed]);
     group('当前配置', [p.model]);
     group('配置目录', p.models);
-    group(p.official_models_partial ? '官方静态目录（不含动态补全，非远程实测）' : '官方目录（非远程实测）', p.official_models);
-    if(remote && !remote.error) group('远程返回的模型', remote.ids);
+    group(p.official_models_partial ? '官方静态目录（不含动态补全）' : '官方目录', p.official_models);
+    if(online){
+      var extra = (p.official_models || []).length || (p.models || []).length ? '在线新增' : '在线返回';
+      models.forEach(function(sources, id){
+        if(online.indexOf(id) !== -1) sources.add('在线可用');
+        else if(!remote.partial) sources.add('在线未返回');
+      });
+      online.forEach(function(id){ if(!models.has(id)) group(extra, [id]); });
+    } else (p.official_models || []).forEach(function(id){ if(models.has(id)) models.get(id).add('未在线核对'); });
     var fragment = document.createDocumentFragment();
     models.forEach(function(sources, id){
       var option = document.createElement('button'), name = document.createElement('span'), source = document.createElement('span');
@@ -4635,7 +4645,7 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     var hits = q ? options.filter(function(option){ return option.value.toLowerCase().indexOf(q) !== -1; }) : [];
     options.forEach(function(option){ option.hidden = hits.length > 0 && hits.indexOf(option) === -1; });
   }
-  // 下方放得下三行就向下展开，否则向上；输入框滚出弹窗可视区就收起。
+  // 宽屏下方放得下三行就向下展开；手机窄屏上方放得下三行就向上，免得压到屏幕底。输入框滚出弹窗可视区就收起。
   function settingsPlaceModelOptions(){
     var list = modelElement('modelOptions'), input = modelElement('modelInput');
     if(list.hidden || !input.getBoundingClientRect) return;
@@ -4644,7 +4654,8 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     var view = window.visualViewport, viewTop = view ? view.offsetTop : 0;
     var viewBottom = view ? view.offsetTop + view.height : window.innerHeight;
     var below = viewBottom - box.bottom - 12, above = box.top - viewTop - 12;
-    var up = below < 132 && above > below;
+    var small = !!window.matchMedia && window.matchMedia('(max-width:600px)').matches;
+    var up = small ? above >= 132 || above > below : below < 132 && above > below;
     list.style.left = box.left + 'px'; list.style.width = box.width + 'px';
     list.style.maxHeight = Math.max(88, Math.min(264, up ? above : below)) + 'px';
     list.style.top = up ? 'auto' : box.bottom + 4 + 'px';
@@ -4755,12 +4766,15 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     modelElement('modelEditOAuth').innerHTML = modelOfficialAuth(p) ? '需官方登录，本页未核验。' + (modelDeviceOAuth(p) ? modelOAuthGuide() : '请使用该服务的外部认证工具。') : '';
     settingsResetDeleteConfirm(); settingsFormNotice('', '');
     modelElement('modelTestButton').disabled = false; modelElement('modelTestButton').textContent = '获取模型列表';
-    settingsPopulateModelOptions(p, p && settingsState.remote[modelIdentity(p)]);
+    var cached = p && settingsState.remote[modelIdentity(p)];
+    settingsPopulateModelOptions(p, cached);
     settingsShowModelOptions(false);
     settingsState.initialValues = modelFormValues();
     document.querySelector('#providerModal .key-toggle-btn').textContent = '显示';
     modelElement('providerModal').classList.add('show');
     modelGatewayHold();
+    // 目录跟不上服务商上新：已配置的服务打开编辑窗就在线取一次，同一份配置里取到过就不再重复请求。
+    if(p && !(cached && (cached.ids || cached.pending)) && (p.api_key_configured || modelStored(p) && !modelOfficialAuth(p))) settingsFetchRemoteModels(true);
   }
 
   window.settingsAddLocalModel = async function(){
@@ -4908,7 +4922,9 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     return { ids: out.models.map(function(m){ return m.id; }), message: '远程返回 ' + out.models.length + ' 个模型（' + out.latency + ' ms）' +
       (out.partial ? '，仅当前分页。' : '。') };
   }
-  window.settingsTestConnection = async function(){
+  window.settingsTestConnection = function(){ return settingsFetchRemoteModels(false); };
+  // auto 为打开编辑窗时的自动获取：不弹开列表、不顶掉已有提示。
+  async function settingsFetchRemoteModels(auto){
     var button = modelElement('modelTestButton');
     if(button.disabled || settingsState.saving || !settingsState.loaded) return;
     var p = settingsState.original, sequence = settingsState.modalSequence, values = modelFormValues();
@@ -4919,26 +4935,36 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     var key = modelElement('apiKeyInput').value, clear = modelElement('clearApiKey').checked;
     if(key && clear){ settingsFormNotice('输入新凭证与清除凭证不能同时选择'); return; }
     if(key || clear || !p) data.api_key = clear ? '' : key;
+    // 只有按已保存的地址和凭证取到的结果才记下来，供卡片和下次打开复用。
+    var stored = !!p && Object.keys(data).length === 2, revision = settingsState.config.revision;
     button.disabled = true; button.textContent = '获取中…';
-    settingsFormNotice('', '');
+    if(!auto) settingsFormNotice('', '');
     try {
       var out = modelRemoteResult(await modelRequest('/api/config/test', 'POST', { provider: data }));
+      if(stored && settingsState.config.revision === revision){ settingsState.remote[modelIdentity(p)] = out; settingsRenderProviders(); }
       if(sequence !== settingsState.modalSequence) return;
       // 表单路由/凭证在请求期间有改动，则丢弃旧结果。
       var now = modelFormValues();
       if(now.base_url !== values.base_url || now.api_mode !== values.api_mode || modelElement('apiKeyInput').value !== key || modelElement('clearApiKey').checked !== clear){
-        settingsFormNotice('测试期间连接参数已改变，请重新测试。'); return;
+        if(!auto) settingsFormNotice('测试期间连接参数已改变，请重新测试。');
+        return;
       }
-      settingsPopulateModelOptions(p, out); settingsFormNotice(out.message, 'success');
+      settingsPopulateModelOptions(p, out);
+      if(auto) return;
+      settingsFormNotice(out.message, 'success');
       if(out.ids.length){ settingsFilterModelOptions(''); settingsShowModelOptions(true); }
     } catch(error){
       if(sequence !== settingsState.modalSequence) return;
+      if(auto){
+        if(!modelElement('formTestResult').textContent) settingsFormNotice('在线模型列表没取到，目录未经核对；可重试或手动输入。', 'info');
+        return;
+      }
       settingsPopulateModelOptions(p);
       settingsFormNotice('远程读取失败：' + error.message + '。保留配置目录，可继续手动输入。');
     } finally {
       if(sequence === settingsState.modalSequence){ button.disabled = false; button.textContent = '获取模型列表'; }
     }
-  };
+  }
   window.settingsTestProvider = async function(i){
     var p = settingsState.config.providers[i];
     if(!p || settingsState.saving || !settingsState.loaded) return;

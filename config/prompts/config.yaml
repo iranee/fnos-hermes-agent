@@ -1,4 +1,4 @@
-_config_version: 59
+_config_version: 60
 database:
   journal_mode: wal
 runtime:

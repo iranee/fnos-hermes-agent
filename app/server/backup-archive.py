@@ -35,8 +35,11 @@ BLOCKED_NAMES = frozenset({
     "selection.json", ".python-version", "uv.lock", "package-lock.json", ".runtime-recovery.json",
     "source-selection.json", "runtime-selection.json", "install-stamp.json",
 })
-LIMITS = {"entries": 100000, "total": 16 * 1024**3, "member": 4 * 1024**3,
+# 上限只挡损坏 ZIP 头里的荒唐声明值，不给正常数据量设门槛；备份、校验和明细读取共用这一份。
+LIMITS = {"entries": 10_000_000, "total": 1024**5, "member": 1024**5,
           "ratio": 2000, "reserve": 64 * 1024**2}
+# 任意层级的依赖目录：重装即可重建，逐文件打包会让一次备份多出十几万个文件。与官方导出的排除名单一致。
+DEPENDENCY_DIRS = frozenset({"node_modules", "site-packages", "venv", ".venv", "__pycache__"})
 SQLITE_MAGIC = b"SQLite format 3\x00"
 CORE_DATABASES = frozenset({"state.db", "shared-state.db"})
 SQLITE_BUSY_CODES = (5, 6)  # SQLITE_BUSY, SQLITE_LOCKED
@@ -48,6 +51,26 @@ SNAPSHOT_RESTARTS = 20
 
 class SnapshotRestarted(Exception):
     """Another connection wrote the source, so a stepped copy began again."""
+
+
+class LimitExceeded(ValueError):
+    """只含数量和大小，不含路径或文件内容，可原样显示给用户。"""
+
+
+def readable(size):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def enforce(limits, count=0, total=0, member=0):
+    if count > limits["entries"]:
+        raise LimitExceeded(f"文件数 {count} 超过上限 {limits['entries']}")
+    if member > limits["member"]:
+        raise LimitExceeded(f"单个文件 {readable(member)} 超过上限 {readable(limits['member'])}")
+    if total > limits["total"]:
+        raise LimitExceeded(f"数据总量 {readable(total)} 超过上限 {readable(limits['total'])}")
 
 
 def parts(name):
@@ -91,7 +114,9 @@ def excluded(relative, extra=(), user_layout=False):
         downloads = root_entry in ("cache", ".cache") and lowered[base + 1:base + 2] in (["uv"], ["pnpm"], ["partials"])
         # 官方本机导入记录：导入从不恢复它，备份也不带走。
         import_state = lowered[-2:-1] == ["backups"] and lowered[-1] in {"imports.json", "imports.lock", ".transfer-unfinished"}
-        if root_entry in roots or downloads or import_state or lowered[-1] in {".backup.lock", "gateway.pid", "cron.pid", "gateway.lock", "processes.json", "gateway_state.json"} or lowered[-1].endswith((".db-wal", ".db-shm", ".db-journal")):
+        # profiles/<名称> 两级是 profile 自己的名字，不当作依赖目录名。
+        dependency = not DEPENDENCY_DIRS.isdisjoint(lowered[2:] if lowered[0] == "profiles" else lowered)
+        if root_entry in roots or downloads or import_state or dependency or lowered[-1] in {".backup.lock", "gateway.pid", "cron.pid", "gateway.lock", "processes.json", "gateway_state.json"} or lowered[-1].endswith((".db-wal", ".db-shm", ".db-journal")):
             return True
         return any(relative.casefold() == x.casefold() or relative.casefold().startswith(x.casefold() + "/") for x in extra)
     p = parts(relative)
@@ -165,8 +190,9 @@ def directory_budget(file, size, limits):
             if signature != b"PK\x06\x06" or record_size < 44 or record_offset + 12 + record_size != end_offset - 20 or disk or central_disk or count_disk != count:
                 raise ValueError("invalid ZIP64 directory")
             end_offset = record_offset
-        if count > limits["entries"] or central_size > 64 * 1024**2 or offset + central_size > end_offset:
-            raise ValueError("central directory limit exceeded")
+        enforce(limits, count=count)
+        if offset + central_size > end_offset:
+            raise ValueError("invalid central directory")
         stream.seek(offset)
         consumed, actual = 0, 0
         while consumed < central_size:
@@ -176,8 +202,8 @@ def directory_budget(file, size, limits):
             name, extra, comment = struct.unpack("<3H", header[28:34])
             length = 46 + name + extra + comment
             actual += 1
-            if actual > limits["entries"] or name > 4096 or consumed + length > central_size:
-                raise ValueError("central directory entry limit exceeded")
+            if actual > count or name > 4096 or consumed + length > central_size:
+                raise ValueError("invalid central directory entry")
             consumed += length
             stream.seek(name + extra + comment, 1)
         if actual != count:
@@ -197,8 +223,9 @@ def inspect_archive(spec, output=None):
     directory_budget(archive, before.st_size, limits)
     with zipfile.ZipFile(archive) as z:
         members = z.infolist()
-        if not members or len(members) > limits["entries"]:
-            raise ValueError("empty archive or entry limit exceeded")
+        if not members:
+            raise ValueError("empty archive")
+        enforce(limits, count=len(members))
         snapshot = spec.get("snapshot", False)
         prefix = detect_prefix([m.filename for m in members])
         if snapshot and output:
@@ -215,11 +242,10 @@ def inspect_archive(spec, output=None):
                 raise ValueError("link or special archive member")
             if m.flag_bits & 1 or m.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
                 raise ValueError("encrypted or unsupported ZIP member")
-            if m.file_size > limits["member"] or m.file_size > max(m.compress_size, 1) * limits["ratio"]:
+            if m.file_size > max(m.compress_size, 1) * limits["ratio"]:
                 raise ValueError("member expansion limit exceeded")
             total += m.file_size
-            if total > limits["total"]:
-                raise ValueError("total expansion limit exceeded")
+            enforce(limits, total=total, member=m.file_size)
             rel = (m.filename.removeprefix(prefix) if snapshot else mapped(m.filename, prefix)).rstrip("/")
             if not rel:  # wrapper directory, not an import target
                 continue
@@ -376,8 +402,7 @@ def create_archive(spec):
                     scan(file)
                 elif stat.S_ISREG(s.st_mode):
                     total += s.st_size
-                    if len(files) >= LIMITS["entries"] or total > LIMITS["total"] or s.st_size > LIMITS["member"]:
-                        raise ValueError("私有数据超过当前 ZIP 容量上限")
+                    enforce(LIMITS, count=len(files) + 1, total=total, member=s.st_size)
                     stream = open_source(file)
                     if stream is None:
                         continue
@@ -415,8 +440,7 @@ def create_archive(spec):
                     return
                 busy_until = time.monotonic() + SNAPSHOT_BUSY_SECONDS
                 size = target.stat().st_size
-                if size > LIMITS["member"] or expanded + size > LIMITS["total"]:
-                    raise ValueError("数据库快照超过当前 ZIP 容量上限")
+                enforce(LIMITS, total=expanded + size, member=size)
                 if stepped and last is not None and remaining >= last:
                     raise SnapshotRestarted()
                 last = remaining
@@ -462,8 +486,7 @@ def create_archive(spec):
             # A larger file is read up to the size it had when opened, so an appended log ends cleanly.
             size = opened.st_size if data is None else len(data)
             expanded += size
-            if size > LIMITS["member"] or expanded > LIMITS["total"]:
-                raise ValueError("私有数据超过当前 ZIP 容量上限")
+            enforce(LIMITS, total=expanded, member=size)
             stamp = time.localtime(opened.st_mtime)[:6]
             info = zipfile.ZipInfo("hermes/" + rel, min(max(stamp, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 59)))
             info.compress_type = zipfile.ZIP_DEFLATED

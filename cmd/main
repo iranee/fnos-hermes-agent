@@ -54,7 +54,13 @@ export APP_DIR DATA_DIR RUNTIME_DIR VAR_DIR USER_DATA_DIR
 if [[ "${1:-}" != stop ]]; then
     export PATH="$RUNTIME_DIR/venv/bin:$RUNTIME_DIR/node/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin"
     case "$(uname -m)" in x86_64) PRIVATE_LIB_ARCH=x64 ;; aarch64|arm64) PRIVATE_LIB_ARCH=arm64 ;; *) PRIVATE_LIB_ARCH="" ;; esac
-    if [[ -n "$PRIVATE_LIB_ARCH" && -f "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" && ! -L "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" ]]; then
+    if [[ -e "$APP_DIR/lib" || -L "$APP_DIR/lib" ]]; then
+        if [[ -z "$PRIVATE_LIB_ARCH" || ! -d "$APP_DIR/lib" || -L "$APP_DIR/lib" ||
+              ! -d "$APP_DIR/lib/$PRIVATE_LIB_ARCH" || -L "$APP_DIR/lib/$PRIVATE_LIB_ARCH" ||
+              ! -f "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" || -L "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" ]]; then
+            printf '%s\n' '应用私有 libatomic.so.1 缺失或路径无效，请覆盖安装本应用恢复，不要安装系统库' >&2
+            exit 1
+        fi
         export LD_LIBRARY_PATH="$APP_DIR/lib/$PRIVATE_LIB_ARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
 fi

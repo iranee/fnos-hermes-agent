@@ -1,8 +1,9 @@
 // channels.js — 通讯平台（bot）配置模块（完整版：含三套扫码流程）
 // ESM，外接于 monitor.js。
 // 职责：平台元数据、env/.yaml 配置读写、GET/POST 路由处理、三套扫码流程路由。
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, unlinkSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "fs";
 import { createRequire } from "node:module";
+import { spawnSync, spawn } from "node:child_process";
 import { startWhatsAppProcess, stopWhatsAppProcess, WHATSAPP_NETWORK_REQUIRED } from "./whatsapp-process.js";
 import { randomBytes, createDecipheriv } from "crypto";
 import { Readable } from "stream";
@@ -28,19 +29,23 @@ export const CHANNEL_DEFS = {
       { env: "QQ_APP_ID", path: "extra.app_id", label: "App ID", placeholder: "..." },
       { env: "QQ_CLIENT_SECRET", path: "extra.client_secret", label: "AppSecret", placeholder: "...", secret: true },
     ],
-    toggles: [{ path: "allow_all_users", label: "允许所有用户" }, { path: "qq_markdown", label: "使用 Markdown 消息" }],
-    behavior: [{ path: "allowed_users", label: "允许的用户 (留空=仅创建者)", placeholder: "openid1,openid2" }],
+    toggles: [{ path: "allow_all_users", env: "QQ_ALLOW_ALL_USERS", label: "允许所有用户" }, { path: "markdown_support", label: "使用 Markdown 消息", default: true }],
+    behavior: [{ path: "group_allow_from", env: "QQ_GROUP_ALLOWED_USERS", label: "允许的群组", list: true }],
   },
   feishu: {
     name: "飞书", icon: "🪽",
     fields: [
       { env: "FEISHU_APP_ID", path: "extra.app_id", label: "App ID", placeholder: "cli_..." },
       { env: "FEISHU_APP_SECRET", path: "extra.app_secret", label: "App Secret", placeholder: "...", secret: true },
-      { env: "FEISHU_ENCRYPT_KEY", path: "extra.encrypt_key", label: "Encrypt Key (可选)", placeholder: "..." },
-      { env: "FEISHU_VERIFICATION_TOKEN", path: "extra.verification_token", label: "Verification Token (可选)", placeholder: "..." },
+      { env: "FEISHU_ENCRYPT_KEY", path: "extra.encrypt_key", label: "Encrypt Key (可选)", placeholder: "...", secret: true },
+      { env: "FEISHU_VERIFICATION_TOKEN", path: "extra.verification_token", label: "Verification Token (可选)", placeholder: "...", secret: true },
     ],
-    toggles: [{ path: "require_mention", label: "需 @提及 才回复" }],
-    behavior: [{ path: "free_response_chats", label: "自由回复的会话", placeholder: "chat_id1,chat_id2" }],
+    toggles: [{ path: "require_mention", label: "需 @提及 才回复", default: true }],
+    behavior: [
+      { path: "extra.domain", env: "FEISHU_DOMAIN", label: "平台", options: ["feishu", "lark"], default: "feishu" },
+      { path: "extra.connection_mode", env: "FEISHU_CONNECTION_MODE", label: "连接方式", options: ["websocket", "webhook"], default: "websocket" },
+    ],
+    note: "长连接无需公网回调。使用 webhook 时，请在官方插件设置中配置回调监听，并在飞书后台配置地址与校验凭据。",
   },
   dingtalk: {
     name: "钉钉", icon: "🔔",
@@ -50,7 +55,6 @@ export const CHANNEL_DEFS = {
     ],
     toggles: [{ path: "require_mention", label: "需 @提及 才回复" }, { path: "allow_all_users", label: "允许所有用户" }],
     behavior: [
-      { path: "allowed_users", label: "允许的用户 (留空=仅创建者)", placeholder: "user_id1,user_id2" },
       { path: "free_response_chats", label: "自由回复的会话", placeholder: "chat_id1,chat_id2" },
     ],
   },
@@ -61,14 +65,11 @@ export const CHANNEL_DEFS = {
       { env: "WECOM_BOT_ID", path: "extra.bot_id", label: "Bot ID", placeholder: "..." },
       { env: "WECOM_SECRET", path: "extra.secret", label: "Secret", placeholder: "...", secret: true },
     ],
-    // 上游 wecom 默认拒绝所有用户，白名单只认 .env 的 WECOM_ALLOWED_USERS / WECOM_ALLOW_ALL_USERS，故这两项带 env 同步写入
     toggles: [
       { path: "require_mention", label: "需 @提及 才回复" },
       { path: "allow_all_users", env: "WECOM_ALLOW_ALL_USERS", label: "允许所有用户" },
     ],
-    behavior: [
-      { path: "allowed_users", env: "WECOM_ALLOWED_USERS", label: "允许的用户 ID（逗号分隔；留空=配对模式，陌生人需批准后才能对话）", placeholder: "ZhangSan,LiSi" },
-    ],
+    behavior: [],
   },
   telegram: {
     name: "Telegram", icon: "✈️", qrLogin: true,
@@ -104,14 +105,18 @@ export const CHANNEL_DEFS = {
   },
   slack: {
     name: "Slack", icon: "💼",
-    fields: [{ env: "SLACK_BOT_TOKEN", path: "token", label: "Bot Token", placeholder: "xoxb-...", secret: true }],
-    toggles: [{ path: "require_mention", label: "需 @提及 才回复" }, { path: "allow_bots", label: "允许机器人消息" }],
+    fields: [
+      { env: "SLACK_BOT_TOKEN", path: "token", label: "Bot Token", placeholder: "xoxb-...", secret: true },
+      { env: "SLACK_APP_TOKEN", path: "extra.app_token", label: "App Token（Socket Mode）", placeholder: "xapp-...", secret: true },
+    ],
+    toggles: [{ path: "require_mention", label: "需 @提及 才回复" }, { path: "allow_bots", env: "SLACK_ALLOW_BOTS", label: "允许机器人消息" }],
     behavior: [{ path: "free_response_channels", label: "自由回复的频道", placeholder: "channel_id1,channel_id2" }],
   },
   matrix: {
     name: "Matrix", icon: "🔷",
     fields: [
       { env: "MATRIX_ACCESS_TOKEN", path: "token", label: "Access Token", placeholder: "syt_...", secret: true },
+      { env: "MATRIX_PASSWORD", path: "extra.password", label: "密码（使用密码登录时填写）", secret: true },
       { env: "MATRIX_PROXY", path: "proxy", label: "代理 (可选)", placeholder: "socks5://127.0.0.1:7890" },
       { env: "MATRIX_HOMESERVER", path: "extra.homeserver", label: "Homeserver", placeholder: "https://matrix.org" },
       { env: "MATRIX_USER_ID", path: "extra.user_id", label: "User ID (可选)", placeholder: "@user:matrix.org" },
@@ -121,6 +126,21 @@ export const CHANNEL_DEFS = {
   },
 };
 
+const CHANNEL_ENV_PREFIX = { weixin: "WEIXIN", qqbot: "QQ", feishu: "FEISHU", dingtalk: "DINGTALK", wecom: "WECOM",
+  telegram: "TELEGRAM", whatsapp: "WHATSAPP", discord: "DISCORD", slack: "SLACK", matrix: "MATRIX" };
+for (const [id, def] of Object.entries(CHANNEL_DEFS)) {
+  const prefix = CHANNEL_ENV_PREFIX[id];
+  const allowAll = def.toggles.find(item => item.path === "allow_all_users");
+  if (allowAll) allowAll.env = `${prefix}_ALLOW_ALL_USERS`;
+  else def.toggles.push({ path: "allow_all_users", env: `${prefix}_ALLOW_ALL_USERS`, label: "允许所有用户" });
+  def.behavior.push({ path: "allow_from", env: `${prefix}_ALLOWED_USERS`, label: "允许的用户（逗号分隔，留空保留配对审批）", list: true });
+  if (["weixin", "qqbot", "wecom", "whatsapp"].includes(id)) {
+    def.behavior.push({ path: "dm_policy", env: id === "qqbot" ? null : `${prefix}_DM_POLICY`, label: "私聊授权策略", options: ["pairing", "allowlist", "open", "disabled"], default: "pairing" });
+    def.behavior.push({ path: "group_policy", env: id === "qqbot" ? null : `${prefix}_GROUP_POLICY`, label: "群聊授权策略", options: ["pairing", "allowlist", "open", "disabled"], default: id === "weixin" ? "disabled" : "pairing" });
+    if (id !== "qqbot") def.behavior.push({ path: "group_allow_from", env: `${prefix}_GROUP_ALLOWED_USERS`, label: "允许的群组", list: true });
+  }
+}
+
 // ─── 初始化：由 monitor.js 传入共享路径与回调 ─────────────────────────────
 let DATA_DIR = "";
 let logFn = () => {};
@@ -128,13 +148,81 @@ let restartGatewayFn = null;
 let resolvedNodeBin = null;
 let resolvedNodeDir = null;
 let telegramNetworkProxy = null;
+let channelRuntime = null;
+let channelPython = null;
+let channelPythonEnv = {};
+const configBases = new WeakMap();
+
+function channelCommand() {
+  if (channelRuntime) return channelRuntime.command(["--home", resolvePath(DATA_DIR)], { helper: "channel-config" });
+  if (!channelPython) throw new Error("通讯配置运行环境未初始化");
+  return { executable: channelPython, args: [resolvePath(__dirname, "channel-config.py"), "--home", resolvePath(DATA_DIR)],
+    cwd: DATA_DIR, env: { ...process.env, ...channelPythonEnv, HOME: DATA_DIR, HERMES_HOME: DATA_DIR } };
+}
+
+function channelResult(child) {
+  let result;
+  try { result = JSON.parse(child.stdout); } catch {}
+  if (child.error || !result || !result.ok) throw new Error(result?.error || "官方通讯操作失败，请检查应用运行环境与日志");
+  return result;
+}
+
+function channelControl(payload) {
+  const command = channelCommand();
+  return channelResult(spawnSync(command.executable, command.args, { cwd: command.cwd, env: command.env,
+    input: JSON.stringify(payload), encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 30000, windowsHide: true }));
+}
+
+function installChannelPlugin(id) {
+  const command = channelCommand();
+  return new Promise((resolve, reject) => {
+    const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.resume();
+    child.on("error", () => reject(new Error("通讯插件安装进程未能启动")));
+    child.on("close", () => { try { resolve(channelResult({ stdout })); } catch (error) { reject(error); } });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify({ action: "prepare-plugin", id }));
+  });
+}
+
+function commitChannel(id, cfg, env) {
+  const base = configBases.get(cfg);
+  if (!base) throw new Error("通讯配置快照失效，请刷新后重试");
+  return channelControl({ action: "commit", id, config: cfg, base: base.config, env, expected_env: base.env });
+}
+
+export async function finishChannelSave(id, result, { installPlugin = false } = {}) {
+  if (!result.ok || result.already_applied) return result;
+  let plugin;
+  try {
+    if (installPlugin) await installChannelPlugin(id);
+    plugin = channelControl({ action: "plugin-status", id }).plugin;
+  } catch (error) {
+    return { ...result, plugin_error: error.message, needs_restart: true };
+  }
+  if (!["builtin", "ready"].includes(plugin.state)) return { ...result, plugin, needs_restart: true };
+  if (!restartGatewayFn) return { ...result, plugin, needs_restart: true };
+  try {
+    const restarted = await restartGatewayFn(`channel-${id}`);
+    return { ...result, plugin, gateway_restarted: restarted?.restarted === true, needs_restart: restarted?.restarted !== true };
+  } catch {
+    logFn("[channels] 通讯配置已保存，但网关重启失败");
+    return { ...result, plugin, gateway_restart_failed: true, needs_restart: true };
+  }
+}
 
 /**
  * 初始化模块（monitor.js 启动时调用一次）
  * @param {{ dataDir: string, log: Function, restartGateway: Function, nodeBin?: string, nodeDir?: string, networkProxy?: { requestJson: Function, fetch: Function } }} opts
  */
-export function initChannels({ dataDir, log, restartGateway, nodeBin, nodeDir, networkProxy }) {
+export function initChannels({ dataDir, log, restartGateway, nodeBin, nodeDir, networkProxy, runtime, pythonBin, pythonEnv }) {
   DATA_DIR = dataDir;
+  channelRuntime = runtime || null;
+  channelPython = pythonBin || null;
+  channelPythonEnv = pythonEnv || {};
   logFn = log || (() => {});
   restartGatewayFn = restartGateway || null;
   resolvedNodeBin = nodeBin || null;
@@ -165,25 +253,12 @@ const _qqbotTasks = new Map();       // task_id -> {key, expires_at_ts, app_id, 
 const _wecomQrSessions = new Map();  // scode -> {expires_at_ts, last_poll_ts, bot_id, secret, applied_at}
 
 // ─── env 文件读写（DATA_DIR/.env）───────────────────────────────────────
-function hermesEnvPath() { return `${DATA_DIR}/.env`; }
-function hermesConfigPath() { return `${DATA_DIR}/config.yaml`; }
-
-function readEnvFile() {
-  try { if (existsSync(hermesEnvPath())) return readFileSync(hermesEnvPath(), "utf8"); } catch {}
-  return "";
-}
-function writeEnvFile(content) {
-  try { writeFileSync(hermesEnvPath(), content, { mode: 0o600 }); return true; } catch { return false; }
-}
-function getEnvValue(content, key) {
-  const m = content.match(new RegExp("^" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*=\\s*(.+)$", "m"));
-  return m ? m[1].trim() : "";
-}
 function setEnvValue(content, key, value) {
   const safeKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const line = key + "=" + (value || "");
+  if (typeof value !== "string" || /[\r\n\0]/.test(value)) throw new Error("通讯字段不能包含换行或空字符");
+  const line = key + "=" + "'" + value.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
   if (content.match(new RegExp("^" + safeKey + "\\s*=", "m"))) {
-    return content.replace(new RegExp("^" + safeKey + "\\s*=.*$", "m"), line);
+    return content.replace(new RegExp("^" + safeKey + "\\s*=.*$", "gm"), () => line);
   }
   return (content ? content.replace(/\n?$/, "\n") : "") + line + "\n";
 }
@@ -197,22 +272,13 @@ function escapeEnvKey(key) {
   return key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// 读取键值：活跃行优先，其次 #_# 停用行（用于判定"已配置但停用"）
-function getEnvValueAny(content, key) {
-  const active = getEnvValue(content, key);
-  if (active) return active;
-  const m = content.match(new RegExp("^" + ENV_DISABLED_PREFIX + escapeEnvKey(key) + "\\s*=\\s*(.+)$", "m"));
-  return m ? m[1].trim() : "";
-}
-
 /**
  * 停用一组 env 键：把活跃的 KEY=... 行整行前缀成 #_#KEY=...。
  * 若已存在同键的 #_# 旧标记行，先删除再打标记，保证同键最多一条停用行。
  * 其余行（用户注释、其它键）原样保留，无任何变化时不写文件。
  */
-function disableEnvKeys(keys) {
-  const content = readEnvFile();
-  if (!content) return true;
+function disableEnvKeys(keys, content) {
+  if (!content) return content;
   let lines = content.split("\n");
   let changed = false;
   for (const key of keys) {
@@ -222,32 +288,31 @@ function disableEnvKeys(keys) {
     lines = lines.filter(l => { if (disabledRe.test(l)) { changed = true; return false; } return true; });
     lines = lines.map(l => { if (activeRe.test(l)) { changed = true; return ENV_DISABLED_PREFIX + l; } return l; });
   }
-  return changed ? writeEnvFile(lines.join("\n")) : true;
+  return changed ? lines.join("\n") : content;
 }
 
 /**
  * 启用一组 env 键：找 #_#KEY=... 行剥掉行首 #_# 还原为活跃行。
  * 若同键同时存在活跃行与 #_# 标记行，以活跃行为准并清掉标记行，
- * 同键多条标记行只还原第一条，其余清除。
+ * 同键多条标记行还原最后一条，与官方环境解析顺序一致。
  */
-function enableEnvKeys(keys) {
-  const content = readEnvFile();
-  if (!content) return true;
+function enableEnvKeys(keys, content) {
+  if (!content) return content;
   let lines = content.split("\n");
   let changed = false;
   for (const key of keys) {
     const activeRe = new RegExp("^" + escapeEnvKey(key) + "\\s*=");
     const disabledRe = new RegExp("^" + ENV_DISABLED_PREFIX + escapeEnvKey(key) + "\\s*=");
     const hasActive = lines.some(l => activeRe.test(l));
-    let restored = false;
-    lines = lines.reduce((acc, l) => {
+    const lastDisabled = lines.findLastIndex(l => disabledRe.test(l));
+    lines = lines.reduce((acc, l, index) => {
       if (!disabledRe.test(l)) { acc.push(l); return acc; }
       changed = true;
-      if (!hasActive && !restored) { acc.push(l.slice(ENV_DISABLED_PREFIX.length)); restored = true; }
-      return acc; // 活跃行已存在或多余标记行：直接清除
+      if (!hasActive && index === lastDisabled) acc.push(l.slice(ENV_DISABLED_PREFIX.length));
+      return acc;
     }, []);
   }
-  return changed ? writeEnvFile(lines.join("\n")) : true;
+  return changed ? lines.join("\n") : content;
 }
 
 // 判断 env 文本中是否存在指定键的 #_# 停用行
@@ -255,66 +320,10 @@ function hasDisabledEnvLines(content, keys) {
   return keys.some(k => new RegExp("^" + ENV_DISABLED_PREFIX + escapeEnvKey(k) + "\\s*=", "m").test(content));
 }
 
-// 从 env 文本中移除指定键的 #_# 停用行，返回处理后文本
-function stripDisabledEnvLines(content, keys) {
-  let lines = content.split("\n");
-  for (const key of keys) {
-    const disabledRe = new RegExp("^" + ENV_DISABLED_PREFIX + escapeEnvKey(key) + "\\s*=");
-    lines = lines.filter(l => !disabledRe.test(l));
-  }
-  return lines.join("\n");
-}
-
-// ─── config.yaml 读写 ────────────────────────────────────────────────────
-function readHermesConfig() {
-  try { if (existsSync(hermesConfigPath())) return readFileSync(hermesConfigPath(), "utf8"); } catch {}
-  return "";
-}
-function writeHermesConfig(content) {
-  try { writeFileSync(hermesConfigPath(), content, { mode: 0o644 }); return true; } catch { return false; }
-}
-
-// ─── YAML 辅助（最小实现，仅用于 platforms 段）────────────────────────────
-function yamlQuote(v) {
-  if (v === true) return "true";
-  if (v === false) return "false";
-  if (v === null || v === undefined) return '""';
-  const s = String(v);
-  if (s === "") return '""';
-  if (/[:#[\]{}&*!|>'"%@`,]/.test(s) || /^\s|\s$/.test(s) || /[\n\r\t]/.test(s)) {
-    return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
-  }
-  return s;
-}
-function yamlUnquote(s) {
-  if (s === "true") return true;
-  if (s === "false") return false;
-  if (s === "null" || s === "~" || s === "") return null;
-  if ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'")) {
-    return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-  }
-  return s;
-}
-function objToYaml(obj, spaces) {
-  const pad = " ".repeat(spaces);
-  let out = "";
-  for (const k of Object.keys(obj)) {
-    const v = obj[k];
-    if (v === undefined || v === null) continue;
-    if (typeof v === "object" && !Array.isArray(v)) {
-      out += pad + k + ":\n" + objToYaml(v, spaces + 2);
-    } else if (Array.isArray(v)) {
-      out += pad + k + (v.length ? ":\n" + v.map(x => pad + "  - " + yamlQuote(x) + "\n").join("") : ": []\n");
-    } else {
-      out += pad + k + ": " + yamlQuote(v) + "\n";
-    }
-  }
-  return out;
-}
-
 // ─── 嵌套 path 存取 ─────────────────────────────────────────────────────
 function setValByPath(obj, path, val) {
   const parts = path.split(".");
+  if (parts.some(key => ["__proto__", "prototype", "constructor"].includes(key))) throw new Error("通讯字段路径无效");
   let cur = obj;
   for (let i = 0; i < parts.length - 1; i++) { const p = parts[i]; cur[p] = (cur[p] && typeof cur[p] === "object") ? cur[p] : {}; cur = cur[p]; }
   cur[parts[parts.length - 1]] = val;
@@ -342,68 +351,16 @@ function deleteValByPath(obj, path) {
   }
 }
 
-// ─── 读取 config.yaml 中 platforms.<id> 段 ───────────────────────────────
 function readPlatformConfig(id) {
-  const yml = readHermesConfig();
-  const re = new RegExp("^  " + id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":(?:\\n((?:    .*(?:\\n      .*)*\\n?)*))?", "m");
-  const m = yml.match(re);
-  if (!m || !m[1]) return {};
-  const obj = {};
-  let curObj = null;
-  m[1].split("\n").forEach(l => {
-    if (!l.trim()) return;
-    const mm = l.match(/^    ([a-zA-Z_][\w-]*):\s*(.*)$/);
-    if (mm) {
-      const key = mm[1], val = mm[2].trim();
-      if (val === "") { obj[key] = {}; curObj = obj[key]; }
-      else { obj[key] = yamlUnquote(val); curObj = null; }
-    } else {
-      const em = l.match(/^      ([a-zA-Z_][\w-]*):\s*(.*)$/);
-      if (em && curObj && typeof curObj === "object") { curObj[em[1]] = yamlUnquote(em[2].trim()); }
-    }
-  });
-  return obj;
+  const state = channelControl({ action: "read", id });
+  const cfg = state.platforms[id];
+  configBases.set(cfg, { config: structuredClone(cfg), env: state.env, values: state.values });
+  return cfg;
 }
 
-// ─── 重建 platforms 段中的指定平台块 ─────────────────────────────────────
-function setPlatformConfig(id, obj) {
-  const block = "  " + id + ":\n" + objToYaml(obj, 4);
-  let yml = readHermesConfig();
-  if (!/^platforms:/m.test(yml)) {
-    yml = (yml ? yml.replace(/\n?$/, "\n") : "") + "platforms:\n" + block;
-    return yml;
-  }
-  const lines = yml.split("\n");
-  let header = -1;
-  for (let i = 0; i < lines.length; i++) { if (/^platforms:\s*$/.test(lines[i])) { header = i; break; } }
-  if (header < 0) { yml = yml.replace(/\n?$/, "\n") + "platforms:\n" + block; return yml; }
-  const order = [];
-  const blocks = {};
-  let curId = null, suffixStart = lines.length;
-  for (let i = header + 1; i < lines.length; i++) {
-    const l = lines[i];
-    if (/^[a-zA-Z_]/.test(l)) {
-      if (curId !== null) blocks[curId].e = i - 1;
-      suffixStart = i; break;
-    }
-    const mm = l.match(/^  ([a-zA-Z_][\w-]*):/);
-    if (mm) {
-      if (curId !== null) blocks[curId].e = i - 1;
-      curId = mm[1];
-      if (!blocks[curId]) { blocks[curId] = { s: i, e: i }; if (order[order.length - 1] !== curId) order.push(curId); }
-    } else if (curId !== null) { blocks[curId].e = i; }
-  }
-  if (curId !== null && suffixStart === lines.length) blocks[curId].e = lines.length - 1;
-  const newLines = [];
-  for (let i = 0; i <= header; i++) newLines.push(lines[i]);
-  let wroteTarget = false;
-  order.forEach(pid => {
-    if (pid === id) { newLines.push(block.replace(/\n$/, "")); wroteTarget = true; }
-    else { for (let i = blocks[pid].s; i <= blocks[pid].e; i++) newLines.push(lines[i]); }
-  });
-  if (!wroteTarget) newLines.push(block.replace(/\n$/, ""));
-  for (let i = suffixStart; i < lines.length; i++) newLines.push(lines[i]);
-  return newLines.join("\n") + "\n";
+function credentialValue(cfg, field) {
+  const base = configBases.get(cfg);
+  return base?.values[field.env] || getValByPath(cfg, field.path) || cfg._stash?.[field.path.replace(/\./g, "__")] || "";
 }
 
 // ─── WhatsApp Bridge 辅助 ─────────────────────────────────────────────────
@@ -560,12 +517,18 @@ function _normalizeWhatsAppAllowedUsers(value) {
  * 凭证行为活跃形态（KEY=）或 #_# 停用形态（#_#KEY=）均计入。
  */
 function isChannelConfigured(id, def, env, cfg) {
-  let configured = false;
-  (def.fields || []).forEach(f => { if (f.env && getEnvValueAny(env, f.env)) configured = true; });
-  // WhatsApp/微信 特殊判定
-  if (id === "whatsapp" && (getEnvValueAny(env, "WHATSAPP_ENABLED") || cfg.enabled === "true" || cfg.enabled === true)) configured = true;
-  if (id === "weixin" && (getEnvValueAny(env, "WEIXIN_TOKEN") || cfg.token || (cfg._stash && cfg._stash.token))) configured = true;
-  return configured;
+  if (id === "weixin") return !!(configBases.get(cfg)?.values.WEIXIN_TOKEN || cfg.token || cfg._stash?.token);
+  if (id === "whatsapp") {
+    const session = cfg.extra?.session_path || resolvePath(DATA_DIR, "platforms/whatsapp/session");
+    return existsSync(resolvePath(session, "creds.json")) || existsSync(resolvePath(DATA_DIR, "whatsapp/session/creds.json"));
+  }
+  const required = { qqbot: ["QQ_APP_ID", "QQ_CLIENT_SECRET"], feishu: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
+    dingtalk: ["DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"], wecom: ["WECOM_BOT_ID", "WECOM_SECRET"],
+    telegram: ["TELEGRAM_BOT_TOKEN"], discord: ["DISCORD_BOT_TOKEN"], slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
+    matrix: ["MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN"] };
+  const has = key => !!credentialValue(cfg, def.fields.find(field => field.env === key));
+  if (id === "matrix") return has("MATRIX_HOMESERVER") && (has("MATRIX_ACCESS_TOKEN") || has("MATRIX_PASSWORD") && has("MATRIX_USER_ID"));
+  return required[id].every(has);
 }
 
 // ─── 渠道 env 键集：toggle 停用/启用时屏蔽/恢复的全部凭证键 ───────────────
@@ -578,7 +541,7 @@ const CHANNEL_EXTRA_ENV_KEYS = {
   whatsapp: ["WHATSAPP_MODE", "WHATSAPP_DM_POLICY", "WHATSAPP_ALLOWED_USERS", "WHATSAPP_ENABLED"],
 };
 function channelEnvKeys(id, def) {
-  const keys = (def.fields || []).map(f => f.env).filter(Boolean);
+  const keys = [...(def.fields || []), ...(def.toggles || []), ...(def.behavior || [])].map(f => f.env).filter(Boolean);
   for (const k of CHANNEL_EXTRA_ENV_KEYS[id] || []) { if (!keys.includes(k)) keys.push(k); }
   return keys;
 }
@@ -615,49 +578,51 @@ function restoreConfigCreds(id, cfg) {
   delete cfg._stash;
 }
 
-// ─── 网关重启请求：同步异常与异步 rejection 统一捕获，不中断请求处理 ───────
-function _requestGatewayRestart(reason) {
-  if (!restartGatewayFn) return { restarting: false, failed: false };
-  try {
-    const r = restartGatewayFn(reason);
-    if (r && typeof r.catch === "function") r.catch(e => logFn(`[channels] 重启网关失败: ${e?.message || e}`));
-    return { restarting: true, failed: false };
-  } catch (e) {
-    logFn(`[channels] 重启网关失败: ${e?.message || e}`);
-    return { restarting: false, failed: true };
-  }
-}
-
 /**
  * GET /api/channels — 列出所有平台及配置状态
  */
+function publicChannelConfig(cfg) {
+  if (Array.isArray(cfg)) return cfg.map(publicChannelConfig);
+  if (!cfg || typeof cfg !== "object") return cfg;
+  const clean = {};
+  for (const [key, value] of Object.entries(cfg)) {
+    if (/(?:token|secret|password|encrypt|authorization|cookie|_stash)/i.test(key)) continue;
+    clean[key] = publicChannelConfig(value);
+  }
+  return clean;
+}
+
 export function handleGetChannels() {
-  const env = readEnvFile();
+  const state = channelControl({ action: "snapshot" });
+  const env = state.env;
   const out = {};
   Object.keys(CHANNEL_DEFS).forEach(id => {
     const def = CHANNEL_DEFS[id];
-    const cfg = readPlatformConfig(id);
+    const cfg = state.platforms[id];
+    configBases.set(cfg, { config: structuredClone(cfg), env, values: state.values });
     const configured = isChannelConfigured(id, def, env, cfg);
+    const fields = (def.fields || []).map(f => ({ ...f, has_value: !!credentialValue(cfg, f), masked: f.secret && credentialValue(cfg, f) ? "已填写" : "" }));
+    if (cfg.allow_from == null) cfg.allow_from = cfg.extra?.allow_from ?? cfg.allowed_users ?? cfg.extra?.allowed_users;
     delete cfg._stash; // 停用暂存的明文凭证不下发前端
     // 带 env 的开关/行为项以 .env 为准回填（扫码 Apply 只写 .env，config.yaml 可能没有）
     [].concat(def.toggles || [], def.behavior || []).forEach(item => {
-      if (!item.env || cfg[item.path] != null) return;
-      const v = getEnvValueAny(env, item.env);
-      if (v) cfg[item.path] = v;
+      if (getValByPath(cfg, item.path) == null && cfg.extra?.[item.path] != null) setValByPath(cfg, item.path, cfg.extra[item.path]);
+      if (!item.env || getValByPath(cfg, item.path) != null) return;
+      const v = state.values[item.env];
+      if (v != null) setValByPath(cfg, item.path, v);
     });
     out[id] = {
       id, name: def.name, icon: def.icon, configured, qrLogin: !!def.qrLogin, note: def.note || "",
       // enabled 缺省视为 true（历史配置无该字段 = 已配置即启用）
       enabled: !(cfg.enabled === false || cfg.enabled === "false"),
       // 凭证展示用 getEnvValueAny：停用态（#_# 注释行）仍显示为已填写
-      fields: (def.fields || []).map(f => ({
-        env: f.env, path: f.path, label: f.label, placeholder: f.placeholder || "",
-        secret: !!f.secret, has_value: !!getEnvValueAny(env, f.env),
-        masked: f.secret && getEnvValueAny(env, f.env) ? "****" + getEnvValueAny(env, f.env).slice(-4) : "",
-      })),
+      fields,
+      plugin: state.plugins[id],
+      connection: state.runtime[id] ? { state: state.runtime[id].state, error_code: state.runtime[id].error_code, needs_attention: state.runtime[id].needs_attention } : null,
+      gateway_running: state.gateway_running,
       toggles: def.toggles || [],
       behavior: def.behavior || [],
-      config: cfg,
+      config: publicChannelConfig(cfg),
     };
   });
   return out;
@@ -673,83 +638,94 @@ export function handleGetChannels() {
 export function handleToggleChannel(id, body) {
   const def = CHANNEL_DEFS[id];
   if (!def) return { ok: false, error: "unknown channel" };
-  const env = readEnvFile();
   const cfg = readPlatformConfig(id);
+  let env = configBases.get(cfg).env;
   if (!isChannelConfigured(id, def, env, cfg)) return { ok: false, error: "平台尚未配置，无法切换启用状态" };
   const enabled = body && body.enabled === true;
   const keys = channelEnvKeys(id, def);
   if (enabled) {
-    if (!enableEnvKeys(keys)) return { ok: false, error: "写入 .env 失败，未变更启用状态" };
+    env = enableEnvKeys(keys, env);
     restoreConfigCreds(id, cfg);
   } else {
-    if (!disableEnvKeys(keys)) return { ok: false, error: "写入 .env 失败，未变更启用状态" };
+    env = disableEnvKeys(keys, env);
     stashConfigCreds(id, def, cfg);
   }
   cfg.enabled = enabled;
   cfg.updated_at = Date.now();
-  if (!writeHermesConfig(setPlatformConfig(id, cfg))) return { ok: false, error: "写入 config.yaml 失败" };
+  commitChannel(id, cfg, env);
   return { ok: true, id, configured: true, enabled, needs_restart: true };
 }
 
 /**
  * POST /api/channels/:id — 保存平台配置
  */
+function channelList(value) {
+  if (Array.isArray(value)) return [...new Set(value.map(String).map(v => v.trim()).filter(Boolean))];
+  if (typeof value !== "string") throw new Error("通讯名单必须是列表或文本");
+  return [...new Set(value.split(/[,\n]/).map(v => v.trim()).filter(Boolean))];
+}
+
+function channelAllowedUsers(id, cfg) {
+  const values = configBases.get(cfg).values;
+  return [...new Set([cfg.allow_from, cfg.extra?.allow_from, cfg.allowed_users, cfg.extra?.allowed_users, values[`${CHANNEL_ENV_PREFIX[id]}_ALLOWED_USERS`]]
+    .filter(value => value != null).flatMap(channelList))];
+}
+
+function setChannelBehavior(cfg, item, value) {
+  setValByPath(cfg, item.path, value);
+  if (Object.hasOwn(cfg.extra || {}, item.path)) cfg.extra[item.path] = value;
+  if (item.path === "allow_from" && Object.hasOwn(cfg, "allowed_users")) cfg.allowed_users = value;
+  if (item.path === "allow_from" && Object.hasOwn(cfg.extra || {}, "allowed_users")) cfg.extra.allowed_users = value;
+}
+
 export function handleSaveChannel(id, body) {
   const def = CHANNEL_DEFS[id];
-  if (!def) return { ok: false, error: "unknown channel" };
-
-  let env = readEnvFile();
-  const cfg = readPlatformConfig(id);
-
-  // 渠道处于 #_# 停用态时：先解除全键停用并恢复 config.yaml 凭证，保存后以完整凭证上线
-  let reEnabled = false;
-  const keys = channelEnvKeys(id, def);
-  if (hasDisabledEnvLines(env, keys)) {
-    if (!enableEnvKeys(keys)) return { ok: false, error: "写入 .env 失败，未变更配置" };
-    env = readEnvFile();
+  if (!def) return { ok: false, error: "未知通讯平台" };
+  try {
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("通讯请求格式无效");
+    const cfg = readPlatformConfig(id);
+    let env = configBases.get(cfg).env;
+    const keys = channelEnvKeys(id, def);
+    const reEnabled = hasDisabledEnvLines(env, keys) || cfg.enabled === false;
+    env = enableEnvKeys(keys, env);
     restoreConfigCreds(id, cfg);
+    for (const field of def.fields || []) {
+      const value = body.credentials?.[field.env];
+      if (value == null || value === "****keep****" || value === "") {
+        const existing = credentialValue(cfg, field);
+        if (existing && !configBases.get(cfg).values[field.env]) env = setEnvValue(env, field.env, String(existing));
+        continue;
+      }
+      if (typeof value !== "string") throw new Error("通讯凭据必须是文本");
+      env = setEnvValue(env, field.env, value);
+      setValByPath(cfg, field.path, value);
+    }
+    for (const item of def.toggles || []) {
+      const value = body.toggles?.[item.path];
+      if (value == null) continue;
+      if (typeof value !== "boolean") throw new Error("通讯开关值无效");
+      setChannelBehavior(cfg, item, value);
+      if (item.env) env = setEnvValue(env, item.env, String(value));
+    }
+    for (const item of def.behavior || []) {
+      let value = body.config?.[item.path];
+      if (value == null) {
+        const existing = getValByPath(cfg, item.path) ?? cfg.extra?.[item.path] ?? (item.path === "allow_from" ? cfg.allowed_users ?? cfg.extra?.allowed_users : undefined);
+        if (item.env && existing != null && !Object.hasOwn(configBases.get(cfg).values, item.env)) env = setEnvValue(env, item.env, Array.isArray(existing) ? existing.join(",") : String(existing));
+        continue;
+      }
+      if (item.options) {
+        if (!item.options.includes(value)) throw new Error("通讯选项无效");
+      } else if (item.list) value = channelList(value);
+      else if (typeof value !== "string") throw new Error("通讯设置必须是文本");
+      setChannelBehavior(cfg, item, value);
+      if (item.env) env = setEnvValue(env, item.env, Array.isArray(value) ? value.join(",") : value);
+    }
     cfg.enabled = true;
-    reEnabled = true;
-  }
-
-  // 凭证字段 → .env + config.yaml
-  (def.fields || []).forEach(f => {
-    if (!f.env) return;
-    const v = (body.credentials && body.credentials[f.env] != null) ? body.credentials[f.env]
-            : (body.config && getValByPath(body.config, f.path) != null ? getValByPath(body.config, f.path) : null);
-    if (v == null || v === "****keep****") return;
-    env = setEnvValue(env, f.env, v || "");
-    if (f.path) setValByPath(cfg, f.path, v || "");
-  });
-  // 带 env 的开关/行为项同步写入 .env（上游部分平台只读 env 白名单）
-  (def.toggles || []).forEach(t => {
-    if (!t.env || !body.toggles || body.toggles[t.path] == null) return;
-    env = setEnvValue(env, t.env, body.toggles[t.path] ? "true" : "false");
-  });
-  (def.behavior || []).forEach(b => {
-    if (!b.env || !body.config || body.config[b.path] == null) return;
-    env = setEnvValue(env, b.env, String(body.config[b.path]));
-  });
-  if (!writeEnvFile(env)) return { ok: false, error: "写入 .env 失败，未变更既有配置" };
-
-  // 行为开关
-  if (body.toggles && typeof body.toggles === "object") {
-    Object.keys(body.toggles).forEach(p => { const v = body.toggles[p]; if (v != null) setValByPath(cfg, p, v); });
-  }
-  // 其余行为配置
-  if (body.config && typeof body.config === "object") {
-    Object.keys(body.config).forEach(p => {
-      if ((def.fields || []).some(f => f.path === p)) return;
-      const v = body.config[p]; if (v != null) setValByPath(cfg, p, v);
-    });
-  }
-
-  cfg.updated_at = Date.now();
-  if (!writeHermesConfig(setPlatformConfig(id, cfg))) return { ok: false, error: "写入 config.yaml 失败" };
-
-  // 保存后重启网关使配置生效
-  const restart = _requestGatewayRestart(`channel-${id}`);
-  return { ok: true, re_enabled: reEnabled, gateway_restarting: restart.restarting, gateway_restart_failed: restart.failed };
+    cfg.updated_at = Date.now();
+    const saved = commitChannel(id, cfg, env);
+    return { ok: true, re_enabled: reEnabled, needs_restart: true, backup_path: saved.backup_path };
+  } catch (error) { return { ok: false, error: error.message }; }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -812,17 +788,7 @@ export async function handleWeixinQrStatus(qrcode) {
   }
 }
 
-/**
- * 清理网关账号缓存（DATA_DIR/weixin/accounts/ 下每账号三件套）：
- * - <account_id>.json：凭证备份，无条件用新 token/base_url 覆写，
- * - <account_id>.sync.json：长轮询游标，删除后网关会重建，
- * - <account_id>.context-tokens.json：会话 token 缓存。
- * 先成功写入新账号 <accountId>.json，再执行一切删除：同账号重扫且 token 变化时
- * 删除 .sync.json 重置游标，换绑时删除旧账号三件套。写入失败不触动任何缓存文件。
- * account_id 仅允许 [A-Za-z0-9._@-]，拒绝纯 "."/".." 与超长值，非法值跳过清理不参与路径拼接。
- * 文件/目录不存在时静默跳过，不抛错。
- * 返回 { wrote: boolean, error: string|null }：新账号 json 是否写入成功及失败信息。
- */
+// 重扫只更新凭据缓存，不清理同步游标、会话上下文或其他账号。
 const WEIXIN_ACCOUNT_ID_RE = /^[A-Za-z0-9._@-]+$/;
 const WEIXIN_ACCOUNT_ID_MAX = 128;
 function _safeWeixinAccountId(id) {
@@ -830,48 +796,37 @@ function _safeWeixinAccountId(id) {
   if (!s) return null;
   if (s === "." || s === ".." || s.length > WEIXIN_ACCOUNT_ID_MAX
       || !WEIXIN_ACCOUNT_ID_RE.test(s) || s.includes("..") || s.includes("/") || s.includes("\\")) {
-    logFn(`[channels] 非法微信 account_id，跳过账号缓存清理: ${JSON.stringify(s.slice(0, 160))}`);
+    logFn("[channels] 微信账号标识无效，跳过缓存写入");
     return null;
   }
   return s;
 }
-function _cleanWeixinAccountCache(accountId, prevAccountId, token, baseUrl) {
+function _writeWeixinAccountCache(accountId, token, baseUrl) {
   const accDir = `${DATA_DIR}/weixin/accounts`;
   const curId = _safeWeixinAccountId(accountId);
   if (!curId) return { wrote: false, error: "account_id 非法，已跳过账号缓存写入" };
   let wroteNew = false;
   let writeError = null;
-  let tokenChanged = false;
   const curFile = `${accDir}/${curId}.json`;
+  const temporary = `${curFile}.${randomBytes(12).toString("hex")}.tmp`;
   try {
-    let old = {};
-    try { if (existsSync(curFile)) old = JSON.parse(readFileSync(curFile, "utf8")) || {}; } catch {}
-    tokenChanged = !!(old.token && old.token !== token);
-    try { mkdirSync(accDir, { recursive: true }); } catch {}
+    const old = existsSync(curFile) ? JSON.parse(readFileSync(curFile, "utf8")) : {};
+    if (!old || typeof old !== "object" || Array.isArray(old)) throw new Error("账号缓存格式无效");
+    mkdirSync(accDir, { recursive: true });
     const payload = { ...old, token, base_url: baseUrl, saved_at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
-    writeFileSync(curFile, JSON.stringify(payload), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify(payload), { mode: 0o600, flag: "wx" });
+    renameSync(temporary, curFile);
     wroteNew = true;
     logFn(`[channels] 微信账号缓存已写入: ${curFile}`);
   } catch (e) {
-    writeError = (e && e.code ? e.code + ": " : "") + (e && e.message ? e.message : String(e));
+    writeError = e.code ? `账号缓存写入失败 (${e.code})` : "账号缓存无法读取或更新，原文件已保留";
     logFn(`[channels] 微信账号缓存写入失败: ${curFile} (${writeError})`);
-  }
-  if (!wroteNew) return { wrote: false, error: writeError };
-  if (tokenChanged) {
-    try {
-      const syncFile = `${accDir}/${curId}.sync.json`;
-      if (existsSync(syncFile)) unlinkSync(syncFile);
-    } catch {}
-  }
-  const prevId = _safeWeixinAccountId(prevAccountId);
-  if (prevId && prevId !== curId) {
-    for (const suffix of [".json", ".sync.json", ".context-tokens.json"]) {
-      try {
-        const oldFile = `${accDir}/${prevId}${suffix}`;
-        if (existsSync(oldFile)) unlinkSync(oldFile);
-      } catch {}
+  } finally {
+    if (existsSync(temporary)) {
+      try { unlinkSync(temporary); } catch { logFn("[channels] 微信临时缓存未能清理"); }
     }
   }
+  if (!wroteNew) return { wrote: false, error: writeError };
   return { wrote: true, error: null };
 }
 
@@ -882,6 +837,7 @@ function _cleanWeixinAccountCache(accountId, prevAccountId, token, baseUrl) {
 export function handleWeixinSave(body) {
   try {
     const creds = body.credentials || body;
+    if (!Object.hasOwn(creds, "WEIXIN_TOKEN") && !Object.hasOwn(creds, "WEIXIN_ACCOUNT_ID")) return jsonRes(handleSaveChannel("weixin", body));
     const token = String(creds.WEIXIN_TOKEN || "").trim();
     const accountId = String(creds.WEIXIN_ACCOUNT_ID || "").trim();
     // token 或 accountId 缺失：拒绝保存，返回指引文案
@@ -889,18 +845,14 @@ export function handleWeixinSave(body) {
       return jsonRes({ ok: false, error: "该微信 bot 可能已绑定，iLink 未下发新凭证；请在微信侧解绑后重新扫码，或稍后重试" }, 502);
     }
     const baseUrl = String(creds.WEIXIN_BASE_URL || "").trim() || WEIXIN_DEFAULT_BASE_URL;
-    let env = readEnvFile();
     const cfg = readPlatformConfig("weixin");
-    // 旧账号 ID：活跃/停用行均可读，.env 缺失时回退 config.yaml extra/_stash
-    const prevAccountId = getEnvValueAny(env, "WEIXIN_ACCOUNT_ID")
-      || String((cfg.extra && cfg.extra.account_id) || "").trim()
-      || String((cfg._stash && (cfg._stash.extra__account_id || cfg._stash.account_id)) || "").trim();
+    let env = configBases.get(cfg).env;
     // 清除本渠道遗留的 #_# 停用行后无条件覆盖写入
-    env = stripDisabledEnvLines(env, channelEnvKeys("weixin", CHANNEL_DEFS.weixin));
+    env = enableEnvKeys(channelEnvKeys("weixin", CHANNEL_DEFS.weixin), env);
+    restoreConfigCreds("weixin", cfg);
     env = setEnvValue(env, "WEIXIN_TOKEN", token);
     env = setEnvValue(env, "WEIXIN_ACCOUNT_ID", accountId);
     env = setEnvValue(env, "WEIXIN_BASE_URL", baseUrl);
-    if (!writeEnvFile(env)) return jsonRes({ ok: false, error: "写入 .env 失败，未变更既有配置" }, 500);
     // 同步写 config.yaml：双写覆盖旧凭证
     cfg.token = token;
     const extra = (cfg.extra && typeof cfg.extra === "object") ? cfg.extra : {};
@@ -908,16 +860,14 @@ export function handleWeixinSave(body) {
     delete cfg._stash;
     cfg.enabled = true;
     cfg.updated_at = Date.now();
-    if (!writeHermesConfig(setPlatformConfig("weixin", cfg))) return jsonRes({ ok: false, error: "写入 config.yaml 失败" }, 500);
-    // 凭证与双写均成功后才清理账号缓存，缓存写入结果随响应下发
-    const cache = _cleanWeixinAccountCache(accountId, prevAccountId, token, baseUrl);
-    const restart = _requestGatewayRestart("weixin-bind");
+    commitChannel("weixin", cfg, env);
+    // 缓存失败不回退已保存的官方配置，原缓存留作恢复。
+    const cache = _writeWeixinAccountCache(accountId, token, baseUrl);
     return jsonRes({
       ok: true,
       cache_written: !!(cache && cache.wrote),
       cache_error: (cache && cache.error) || null,
-      gateway_restarting: restart.restarting,
-      gateway_restart_failed: restart.failed,
+      needs_restart: true,
     });
   } catch (e) {
     return jsonRes({ ok: false, error: e.message }, 500);
@@ -998,22 +948,6 @@ function _telegramPairingError(pairingId, rec, signal) {
 function _telegramReady(rec) {
   return jsonRes({ ok: true, status: "ready", bot_username: rec.bot_username, owner_user_id: rec.owner_user_id });
 }
-// 其它平台请求重启网关的方式和返回约定保持不变，只有 Telegram 不记录原始异常信息。
-function _requestTelegramGatewayRestart() {
-  if (!restartGatewayFn) return { restarting: false, failed: false };
-  const report = () => {
-    try { logFn("[channels] Telegram 网关重启失败（TELEGRAM_RESTART_FAILED）"); } catch {}
-  };
-  try {
-    const result = restartGatewayFn("telegram-bind");
-    if (result && typeof result.catch === "function") result.catch(report);
-    return { restarting: true, failed: false };
-  } catch {
-    report();
-    return { restarting: false, failed: true };
-  }
-}
-
 /**
  * Telegram 扫码：创建配对
  * GET /api/channels/telegram/qr?bot_name=...
@@ -1140,23 +1074,22 @@ export function handleTelegramQrApply(body) {
     const rec = _telegramPairings.get(pairingId);
     if (!rec) return _telegramError("TELEGRAM_SESSION_MISSING");
     if (!_telegramToken(rec.bot_token)) return _telegramError("TELEGRAM_NOT_READY");
-    let env = readEnvFile();
+    const cfg = readPlatformConfig("telegram");
+    let env = configBases.get(cfg).env;
+    const existingAllowed = channelAllowedUsers("telegram", cfg);
+    for (const value of channelList(existingAllowed)) if (!allowedUserIds.includes(value)) allowedUserIds.push(value);
     // 只替换凭证和白名单，保留 TELEGRAM_PROXY（含停用行）及通用代理设置。
-    env = stripDisabledEnvLines(env, ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USERS"]);
+    env = enableEnvKeys(channelEnvKeys("telegram", CHANNEL_DEFS.telegram), env);
+    restoreConfigCreds("telegram", cfg);
     env = setEnvValue(env, "TELEGRAM_BOT_TOKEN", rec.bot_token);
     env = setEnvValue(env, "TELEGRAM_ALLOWED_USERS", allowedUserIds.join(","));
-    if (!writeEnvFile(env)) return _telegramError("TELEGRAM_ENV_WRITE_FAILED");
-    const cfg = readPlatformConfig("telegram");
-    // 和原逻辑一样清除暂存的旧凭证，但保留暂存的平台代理设置。
-    if (_telegramObject(cfg._stash) && Object.hasOwn(cfg._stash, "proxy")) cfg._stash = { proxy: cfg._stash.proxy };
-    else delete cfg._stash;
     cfg.enabled = true;
-    cfg.allow_from = allowedUserIds.join(",");
+    cfg.token = rec.bot_token;
+    setChannelBehavior(cfg, { path: "allow_from" }, allowedUserIds);
     cfg.updated_at = Date.now();
-    if (!writeHermesConfig(setPlatformConfig("telegram", cfg))) return _telegramError("TELEGRAM_CONFIG_WRITE_FAILED");
+    commitChannel("telegram", cfg, env);
     _telegramPairings.delete(pairingId);
-    const restart = _requestTelegramGatewayRestart();
-    return jsonRes({ ok: true, bot_username: rec.bot_username, gateway_restarting: restart.restarting, gateway_restart_failed: restart.failed });
+    return jsonRes({ ok: true, bot_username: rec.bot_username, needs_restart: true });
   } catch {
     return _telegramError("TELEGRAM_APPLY_FAILED");
   }
@@ -1267,25 +1200,24 @@ export function handleQqbotQrApply(body) {
     const rawAllowed = Array.isArray(body.allowed_users) ? body.allowed_users : String(body.allowed_users || "").split(/[,;\s]+/);
     const allowed = [];
     for (const v of rawAllowed) { const s = String(v || "").trim(); if (s && !allowed.includes(s)) allowed.push(s); }
+    const cfg = readPlatformConfig("qqbot");
+    let env = configBases.get(cfg).env;
+    for (const value of channelAllowedUsers("qqbot", cfg)) if (!allowed.includes(value)) allowed.push(value);
+    if (rec.user_openid && !allowed.includes(rec.user_openid)) allowed.push(rec.user_openid);
     const allowedCsv = allowed.join(",");
-    let env = readEnvFile();
-    env = stripDisabledEnvLines(env, channelEnvKeys("qqbot", CHANNEL_DEFS.qqbot));
+    env = enableEnvKeys(channelEnvKeys("qqbot", CHANNEL_DEFS.qqbot), env);
     env = setEnvValue(env, "QQ_APP_ID", rec.app_id);
     env = setEnvValue(env, "QQ_CLIENT_SECRET", rec.client_secret);
     env = setEnvValue(env, "QQ_ALLOWED_USERS", allowedCsv);
-    if (!writeEnvFile(env)) return jsonRes({ ok: false, error: "写入 .env 失败，未变更既有配置" }, 500);
-    const cfg = readPlatformConfig("qqbot");
-    delete cfg._stash;
+    restoreConfigCreds("qqbot", cfg);
     const extra = (cfg.extra && typeof cfg.extra === "object") ? cfg.extra : {};
     cfg.extra = { ...extra, app_id: rec.app_id, client_secret: rec.client_secret };
-    cfg.allow_from = allowedCsv;
-    cfg.allowed_users = allowedCsv;
+    setChannelBehavior(cfg, { path: "allow_from" }, allowed);
     cfg.enabled = true;
     cfg.updated_at = Date.now();
-    if (!writeHermesConfig(setPlatformConfig("qqbot", cfg))) return jsonRes({ ok: false, error: "写入 config.yaml 失败" }, 500);
+    commitChannel("qqbot", cfg, env);
     rec.applied_at = Date.now();
-    const restart = _requestGatewayRestart("qqbot-bind");
-    return jsonRes({ ok: true, app_id: rec.app_id, already_applied: false, gateway_restarting: restart.restarting, gateway_restart_failed: restart.failed });
+    return jsonRes({ ok: true, app_id: rec.app_id, already_applied: false, needs_restart: true });
   } catch (e) {
     return jsonRes({ ok: false, error: e.message }, 500);
   }
@@ -1368,9 +1300,6 @@ export async function handleWecomQrStatus(scode) {
  * POST /api/channels/wecom/qr/apply  body: {scode, allowed_users?}
  * 写 .env（WECOM_BOT_ID / WECOM_SECRET，可选 WECOM_ALLOWED_USERS）与 config.yaml platforms.wecom
  * （enabled / extra.bot_id / extra.secret / updated_at）。
- * 不写 toolsets：上游 v0.23.0 中 wecom 为 bundled platform 插件，按 kind=platform 自动延迟注册
- * （hermes_cli/plugins_discovery.py gate_manifest），启用判据是 WECOM_BOT_ID+WECOM_SECRET 或
- * platforms.wecom 配置块（plugins/platforms/wecom/gateway_env.py EnvCred），顶层 toolsets 键无读取者。
  * 幂等：同一 scode 二次 apply 返回 already_applied，不再写文件/重启。
  */
 export function handleWecomQrApply(body) {
@@ -1385,23 +1314,22 @@ export function handleWecomQrApply(body) {
     const rawAllowed = Array.isArray(body.allowed_users) ? body.allowed_users : String(body.allowed_users || "").split(/[,;\s]+/);
     const allowed = [];
     for (const v of rawAllowed) { const s = String(v || "").trim(); if (s && !allowed.includes(s)) allowed.push(s); }
-    let env = readEnvFile();
-    env = stripDisabledEnvLines(env, channelEnvKeys("wecom", CHANNEL_DEFS.wecom));
+    const cfg = readPlatformConfig("wecom");
+    let env = configBases.get(cfg).env;
+    for (const value of channelAllowedUsers("wecom", cfg)) if (!allowed.includes(value)) allowed.push(value);
+    env = enableEnvKeys(channelEnvKeys("wecom", CHANNEL_DEFS.wecom), env);
     env = setEnvValue(env, "WECOM_BOT_ID", rec.bot_id);
     env = setEnvValue(env, "WECOM_SECRET", rec.secret);
     if (allowed.length) env = setEnvValue(env, "WECOM_ALLOWED_USERS", allowed.join(","));
-    if (!writeEnvFile(env)) return jsonRes({ ok: false, error: "写入 .env 失败，未变更既有配置" }, 500);
-    const cfg = readPlatformConfig("wecom");
-    delete cfg._stash;
+    restoreConfigCreds("wecom", cfg);
     const extra = (cfg.extra && typeof cfg.extra === "object") ? cfg.extra : {};
     cfg.extra = { ...extra, bot_id: rec.bot_id, secret: rec.secret };
-    if (allowed.length) cfg.allowed_users = allowed.join(",");
+    if (allowed.length) setChannelBehavior(cfg, { path: "allow_from" }, allowed);
     cfg.enabled = true;
     cfg.updated_at = Date.now();
-    if (!writeHermesConfig(setPlatformConfig("wecom", cfg))) return jsonRes({ ok: false, error: "写入 config.yaml 失败" }, 500);
+    commitChannel("wecom", cfg, env);
     rec.applied_at = Date.now();
-    const restart = _requestGatewayRestart("wecom-bind");
-    return jsonRes({ ok: true, bot_id: rec.bot_id, already_applied: false, gateway_restarting: restart.restarting, gateway_restart_failed: restart.failed });
+    return jsonRes({ ok: true, bot_id: rec.bot_id, already_applied: false, needs_restart: true });
   } catch (e) {
     return jsonRes({ ok: false, error: e.message }, 500);
   }
@@ -1421,13 +1349,13 @@ export async function handleWhatsAppQr(mode, { signal } = {}) {
     // 如果已有 creds.json，视为已配对
     if (existsSync(`${sessionDir}/creds.json`)) {
       _pruneWhatsAppPairings();
-      _whatsappPairings.set(pairingId, { proc: null, status: "connected", qr_payload: "", mode: validMode, account_id: null, account_name: null, account_phone: null, error: null, expires_at_ts: expiresTs });
+      _whatsappPairings.set(pairingId, { proc: null, sessionDir, status: "connected", qr_payload: "", mode: validMode, account_id: null, account_name: null, account_phone: null, error: null, expires_at_ts: expiresTs });
       return jsonRes({ ok: true, pairing_id: pairingId, status: "connected" });
     }
     const job = await _spawnWhatsAppPairing(sessionDir, validMode, signal);
     const proc = job.child;
     _pruneWhatsAppPairings();
-    _whatsappPairings.set(pairingId, { proc, status: "starting", qr_payload: "", mode: validMode, account_id: null, account_name: null, account_phone: null, error: null, expires_at_ts: Date.now() + WHATSAPP_ONBOARDING_TTL });
+    _whatsappPairings.set(pairingId, { proc, done: job.done, sessionDir, status: "starting", qr_payload: "", mode: validMode, account_id: null, account_name: null, account_phone: null, error: null, expires_at_ts: Date.now() + WHATSAPP_ONBOARDING_TTL });
     _watchWhatsAppPairing(pairingId, job);
     // 等待一小段时间让 QR 出来
     let initialQr = "";
@@ -1465,7 +1393,7 @@ export function handleWhatsAppQrStatus(pairingId) {
  * WhatsApp 扫码：应用凭证
  * POST /api/channels/whatsapp/qr/apply  body: {pairing_id, allowed_users?}
  */
-export function handleWhatsAppQrApply(body) {
+export async function handleWhatsAppQrApply(body) {
   try {
     const pairingId = String(body.pairing_id || "").trim();
     if (!pairingId) return jsonRes({ ok: false, error: "缺少 pairing_id" }, 400);
@@ -1473,25 +1401,30 @@ export function handleWhatsAppQrApply(body) {
     const rec = _whatsappPairings.get(pairingId);
     if (!rec) return jsonRes({ ok: false, error: "配对会话不存在或已过期" }, 404);
     if (rec.status !== "connected") return jsonRes({ ok: false, error: "WhatsApp 尚未配对完成" }, 409);
+    if (rec.applied_at) return jsonRes({ ok: true, already_applied: true });
+    if (rec.applying) return jsonRes({ ok: false, error: "WhatsApp 会话正在交接，请稍后重试" }, 409);
     const allowedUsers = _normalizeWhatsAppAllowedUsers(body.allowed_users != null ? body.allowed_users : (rec.account_phone || ""));
-    let env = readEnvFile();
-    // 清除本渠道遗留的 #_# 停用行后写入新凭证
-    env = stripDisabledEnvLines(env, channelEnvKeys("whatsapp", CHANNEL_DEFS.whatsapp));
-    env = setEnvValue(env, "WHATSAPP_MODE", rec.mode || "self-chat");
-    env = setEnvValue(env, "WHATSAPP_DM_POLICY", "pairing");
-    if (allowedUsers) env = setEnvValue(env, "WHATSAPP_ALLOWED_USERS", allowedUsers);
-    env = setEnvValue(env, "WHATSAPP_ENABLED", "true");
-    if (!writeEnvFile(env)) return jsonRes({ ok: false, error: "写入 .env 失败，未变更既有配置" }, 500);
     const cfg = readPlatformConfig("whatsapp");
-    delete cfg._stash;
+    let env = configBases.get(cfg).env;
+    const mergedAllowed = [...new Set([...channelAllowedUsers("whatsapp", cfg), ...channelList(allowedUsers)])];
+    // 清除本渠道遗留的 #_# 停用行后写入新凭证
+    env = enableEnvKeys(channelEnvKeys("whatsapp", CHANNEL_DEFS.whatsapp), env);
+    env = setEnvValue(env, "WHATSAPP_MODE", rec.mode || "self-chat");
+    if (!cfg.dm_policy && !cfg.extra?.dm_policy && !configBases.get(cfg).values.WHATSAPP_DM_POLICY) env = setEnvValue(env, "WHATSAPP_DM_POLICY", "pairing");
+    if (mergedAllowed.length) env = setEnvValue(env, "WHATSAPP_ALLOWED_USERS", mergedAllowed.join(","));
+    env = setEnvValue(env, "WHATSAPP_ENABLED", "true");
+    restoreConfigCreds("whatsapp", cfg);
     cfg.enabled = true;
-    cfg.allow_from = allowedUsers || "";
+    cfg.extra = { ...cfg.extra, session_path: rec.sessionDir, mode: rec.mode || "self-chat" };
+    setChannelBehavior(cfg, { path: "allow_from" }, mergedAllowed);
     cfg.updated_at = Date.now();
-    if (!writeHermesConfig(setPlatformConfig("whatsapp", cfg))) return jsonRes({ ok: false, error: "写入 config.yaml 失败" }, 500);
-    _whatsappPairings.delete(pairingId);
-    // 写入后重启网关，确保白名单生效
-    const restart = _requestGatewayRestart("whatsapp-bind");
-    return jsonRes({ ok: true, account_id: rec.account_id, account_name: rec.account_name, gateway_restarting: restart.restarting, gateway_restart_failed: restart.failed });
+    commitChannel("whatsapp", cfg, env);
+    rec.applying = true;
+    _terminateProc(rec.proc);
+    if (rec.done) await rec.done.catch(() => {});
+    rec.applied_at = Date.now();
+    rec.applying = false;
+    return jsonRes({ ok: true, account_id: rec.account_id, account_name: rec.account_name, needs_restart: true });
   } catch (e) {
     return jsonRes({ ok: false, error: e.message }, 500);
   }

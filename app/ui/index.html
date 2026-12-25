@@ -991,8 +991,8 @@
     #backupDetailError{white-space:pre-wrap}
     #backupConfirmDialog .modal-body{font-size:13px;line-height:1.8}
     #backupDetailBadge[data-tone="bad"]{color:var(--red);border-color:var(--red)}
-    #backupDetailTitle{font-size:14px;font-weight:600;overflow-wrap:anywhere}
-    #backupDetailMeta{margin-top:3px;font-size:12px;color:var(--text2);overflow-wrap:anywhere}
+    #backupDetailTitle{min-width:0}
+    #backupDetailMeta{margin-bottom:8px;font-size:12px;color:var(--text2);overflow-wrap:anywhere}
     .backup-detail-tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:14px}
     .backup-detail-tab{font:inherit;font-size:13px;color:var(--text2);background:none;border:0;border-bottom:2px solid transparent;padding:9px 12px;margin-bottom:-1px;min-height:44px;cursor:pointer}
     .backup-detail-tab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
@@ -1895,7 +1895,7 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
         </section>
         <div class="backup-split">
           <section class="card" id="backupListCard" aria-label="已有备份">
-            <div class="card-head" id="backupListHead"><span class="card-title"><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconArchive"/></svg>已有备份</span><div class="backup-list-tools"><span class="upd-pill" id="backupListCount">待检测</span><button class="btn btn-sm btn-copy-log" id="backupEdit" type="button" onclick="editBackupList()" disabled>编辑</button></div></div>
+            <div class="card-head compact-card-head" id="backupListHead"><span class="card-title"><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconArchive"/></svg>已有备份</span><div class="backup-list-tools"><span class="upd-pill" id="backupListCount">待检测</span><button class="btn btn-sm btn-copy-log" id="backupEdit" type="button" onclick="editBackupList()" disabled>编辑</button></div></div>
             <div class="card-body">
               <div class="backup-actions" id="backupEditActions" hidden>
                 <button class="btn btn-warn" id="backupDeleteSelected" type="button" onclick="askDeleteBackups()" hidden disabled>删除所选</button>
@@ -1906,9 +1906,10 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
             </div>
           </section>
           <section class="card" id="backupDetailCard" aria-labelledby="backupDetailTitle">
-            <div class="card-head"><div><h2 id="backupDetailTitle">所选备份详情</h2><p id="backupDetailMeta" hidden></p></div><span class="upd-pill" id="backupDetailBadge" role="status" hidden></span></div>
+            <div class="card-head compact-card-head"><h2 class="card-title" id="backupDetailTitle">所选备份详情</h2><span class="upd-pill" id="backupDetailBadge" role="status" hidden></span></div>
             <div class="backup-actions" id="backupRestoreActions" hidden><p class="upd-note">恢复前会再次检验并让确认</p><button class="btn btn-warn" id="backupRestore" type="button" onclick="askRestoreBackup()" hidden disabled><svg class="backup-icon" aria-hidden="true" focusable="false"><use href="#backupIconRestore"/></svg><span class="backup-button-label">恢复所选备份</span></button></div>
             <div class="card-body">
+              <p id="backupDetailMeta" hidden></p>
               <p class="upd-note" id="backupDetailState" role="status" aria-live="polite">在列表选一份备份，这里会显示它的文件摘要。</p>
               <div class="service-error" id="backupDetailError" role="alert"></div>
               <div class="backup-actions" id="backupDetailRetryRow" hidden><button class="btn" id="backupDetailRetry" type="button" onclick="loadBackupDetail()" disabled>重新读取</button></div>
@@ -7329,6 +7330,7 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
   function channelsFetch(){
     if(_chLoadPromise) return _chLoadPromise;
     _chLoadPromise = api('/api/channels').then(function(res){
+      if(!res || res.ok === false) throw new Error(res && res.error || '通讯配置读取失败');
       _chData = res; _chLoadPromise = null; noticeEnd('channel:read'); logRawError('channel:read', ''); return res;
     }).catch(function(e){
       _chLoadPromise = null; throw e;
@@ -7370,6 +7372,18 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
   // 大面积深色品牌图形的平台集合：深色主题下搭配 .ch-logo-light 浅色衬底保证可见性
   var CH_LOGO_LIGHT_BG = { qqbot: 1 };
 
+  function chValue(config, path){
+    return path.split('.').reduce(function(value, key){ return value && value[key]; }, config);
+  }
+  function chStatus(ch){
+    if(!ch.configured) return '未配置';
+    if(!channelIsEnabled(ch)) return '已停用';
+    var plugins = {missing:'缺少插件',not_enabled:'插件未启用',disabled:'插件已禁用',isolation_blocked:'隔离策略限制'};
+    if(ch.plugin && plugins[ch.plugin.state]) return plugins[ch.plugin.state];
+    if(!ch.gateway_running) return '网关未运行';
+    var states = {connected:'已连接',connecting:'连接中',disconnected:'未连接',error:'连接失败',failed:'连接失败',retrying:'正在重试'};
+    return ch.connection ? (states[ch.connection.state] || '等待连接') : '等待连接';
+  }
   function channelsRender(){
     var el = document.getElementById('channelList');
     if(!el || !_chData) return;
@@ -7382,7 +7396,9 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
       if(!ch.configured){
         badge = '<span class="badge badge-off">未配置</span>';
       }else if(channelIsEnabled(ch)){
-        badge = '<button type="button" class="badge badge-ok badge-toggle gw-hold" title="点击启用/停用" onclick="event.stopPropagation();channelToggle(\''+id+'\',this)"><span class="dot"></span>已启用</button>';
+        var status = chStatus(ch);
+        var badgeClass = status === '已连接' ? 'badge-ok' : status === '连接失败' ? 'badge-error' : 'badge-off';
+        badge = '<button type="button" class="badge '+badgeClass+' badge-toggle gw-hold" title="点击启用/停用" onclick="event.stopPropagation();channelToggle(\''+id+'\',this)"><span class="dot"></span>'+escapeHtml(status)+'</button>';
       }else{
         badge = '<button type="button" class="badge badge-disabled badge-toggle gw-hold" title="点击启用/停用" onclick="event.stopPropagation();channelToggle(\''+id+'\',this)">已停用</button>';
       }
@@ -7487,20 +7503,31 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     });
     // 行为开关
     (ch.toggles || []).forEach(function(t){
-      var cur = (ch.config && (ch.config[t.path] === true || ch.config[t.path] === 'true'));
+      var value = chValue(ch.config, t.path);
+      var cur = value == null ? t.default === true : value === true || value === 'true';
       html += '<label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer;font-size:13px">' +
-        '<input type="checkbox" id="cht_'+t.path.replace(/\./g,'_')+'" '+(cur?'checked':'')+' style="accent-color:var(--accent)"> '+escapeHtml(t.label)+'</label>';
+        '<input type="checkbox" id="cht_'+t.path.replace(/\./g,'_')+'" '+(cur?'checked':'')+' data-initial="'+cur+'" style="accent-color:var(--accent)"> '+escapeHtml(t.label)+'</label>';
     });
     // 行为配置
     (ch.behavior || []).forEach(function(b){
       var bid = 'chb_'+b.path.replace(/\./g,'_');
-      var cur = (ch.config && ch.config[b.path] != null) ? String(ch.config[b.path]) : '';
-      html += '<div style="margin-bottom:12px"><label style="display:block;font-size:12px;color:var(--text2);margin-bottom:4px">'+escapeHtml(b.label)+'</label>' +
-        '<input type="text" id="'+bid+'" value="'+escapeHtml(cur)+'" placeholder="'+escapeHtml(b.placeholder||'')+'" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg1);color:var(--text);font-size:13px"></div>';
+      var value = chValue(ch.config, b.path);
+      var cur = value != null ? (Array.isArray(value) ? value.join(',') : String(value)) : (b.default || '');
+      html += '<div style="margin-bottom:12px"><label style="display:block;font-size:12px;color:var(--text2);margin-bottom:4px">'+escapeHtml(b.label)+'</label>';
+      var style = ' style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg1);color:var(--text);font-size:13px"';
+      if(b.options){
+        var labels = {feishu:'飞书',lark:'Lark',websocket:'长连接',webhook:'回调',pairing:'配对审批',allowlist:'仅授权名单',open:'开放（还需允许所有用户）',disabled:'停用'};
+        html += '<select id="'+bid+'" data-initial="'+escapeHtml(cur)+'"'+style+'>'+b.options.map(function(option){ return '<option value="'+option+'" '+(cur===option?'selected':'')+'>'+escapeHtml(labels[option] || option)+'</option>'; }).join('')+'</select>';
+      }else{
+        html += '<input type="text" id="'+bid+'" data-initial="'+escapeHtml(cur)+'" value="'+escapeHtml(cur)+'" placeholder="'+escapeHtml(b.placeholder||'')+'"'+style+'>';
+      }
+      html += '</div>';
     });
     if(!ch.fields.length && !ch.toggles.length && !ch.behavior.length){
       html += '<div style="color:var(--text3);font-size:13px">此平台当前无需手动配置。</div>';
     }
+    if(ch.note) html += '<p style="font-size:12px;color:var(--text2)">'+escapeHtml(ch.note)+'</p>';
+    if(ch.plugin && ch.plugin.community) html += '<p style="font-size:12px;color:var(--text2)">此平台使用 Hermes 社区实验插件。</p>';
     document.getElementById('chModalBody').innerHTML = html;
     var footHtml = '<span style="font-size:11px;color:var(--text3);margin-right:auto">凭证仅保存在本机</span>';
     if(ch.qrLogin){
@@ -7511,7 +7538,8 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
       else if(id==='wecom') footHtml += '<button class="btn gw-hold" style="font-size:12px" onclick="chStartWecomQr()">企业微信扫码</button>';
     }
     footHtml += '<button class="btn" onclick="channelClose()">取消</button>';
-    footHtml += '<button class="btn gw-hold ch-save-btn" style="background:var(--accent);color:var(--text-inverse);border-color:var(--accent)" onclick="channelSave()">保存</button>';
+    var preparePlugin = ch.plugin && ['missing','not_enabled'].indexOf(ch.plugin.state) >= 0;
+    footHtml += '<button class="btn gw-hold ch-save-btn" style="background:var(--accent);color:var(--text-inverse);border-color:var(--accent)" onclick="channelSave('+preparePlugin+')">'+(preparePlugin?'保存并安装/启用插件':'保存')+'</button>';
     document.getElementById('chModalFoot').innerHTML = footHtml;
     applyGatewayHold();
   };
@@ -7529,10 +7557,10 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
   function qrBegin(){ return ++_qrGen; }
   function qrAlive(token){ return token === _qrGen; }
 
-  window.channelSave = function(){
+  window.channelSave = function(installPlugin){
     if(!_chCurrentId || !_chData || chGatewayHeld()) return;
     var ch = _chData[_chCurrentId];
-    var body = { credentials: {}, toggles: {}, config: {} };
+    var body = { credentials: {}, toggles: {}, config: {}, install_plugin: installPlugin === true };
     // 收集凭证
     (ch.fields || []).forEach(function(f){
       var inp = document.getElementById('chf_'+f.env);
@@ -7544,15 +7572,16 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     // 收集开关
     (ch.toggles || []).forEach(function(t){
       var inp = document.getElementById('cht_'+t.path.replace(/\./g,'_'));
-      if(inp) body.toggles[t.path] = inp.checked;
+      if(inp && String(inp.checked) !== inp.dataset.initial) body.toggles[t.path] = inp.checked;
     });
     // 收集行为配置
     (ch.behavior || []).forEach(function(b){
       var inp = document.getElementById('chb_'+b.path.replace(/\./g,'_'));
-      if(inp) body.config[b.path] = inp.value.trim();
+      if(inp && (inp.value.trim() !== inp.dataset.initial || _chCurrentId === 'feishu' && b.options)) body.config[b.path] = inp.value.trim();
     });
     // 提交
     var saveBtn = document.querySelector('#chModalFoot button:last-child');
+    var saveLabel = saveBtn && saveBtn.textContent;
     if(saveBtn){ saveBtn.disabled = true; saveBtn.textContent = '保存中…'; }
     chRestartingApi('/api/channels/'+_chCurrentId, body).then(function(res){
       if(res.ok){
@@ -7561,15 +7590,16 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
         // re_enabled：保存时后端把处于停用态的平台整体重新启用，需向用户明示
         var msg = '已保存';
         if(res.re_enabled) msg += '，该平台已重新启用';
-        if(res.gateway_restarting) msg += res.re_enabled ? '，正在重启网关(Gateway)使其生效…' : '，网关重启中…';
+        if(res.gateway_restarted) msg += '，网关已重启';
+        else if(res.needs_restart && !res.plugin_error && (!res.plugin || ['builtin','ready'].indexOf(res.plugin.state) >= 0)) msg += '，启动或重启网关后生效';
         channelToast(channelApplyWarning(res) || msg, false, !!channelApplyWarning(res));
       } else {
         channelToast(res.error || '保存失败', true);
-        if(saveBtn){ saveBtn.disabled = false; saveBtn.textContent = '保存'; }
+        if(saveBtn){ saveBtn.disabled = false; saveBtn.textContent = saveLabel; }
       }
     }).catch(function(e){
       channelToast(e, true);
-      if(saveBtn){ saveBtn.disabled = false; saveBtn.textContent = '保存'; }
+      if(saveBtn){ saveBtn.disabled = false; saveBtn.textContent = saveLabel; }
     });
   };
 
@@ -7600,7 +7630,9 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     var warnings = [];
     if(res && res.cache_written === false) warnings.push('账号缓存写入失败，请检查存储权限与日志');
     if(res && res.gateway_restart_failed === true) warnings.push('网关重启失败，请核实服务状态后手动重启');
-    return warnings.length ? '凭证已保存，但' + warnings.join('；') + '。不要重复保存凭证。' : '';
+    if(res && res.plugin_error) warnings.push(res.plugin_error);
+    if(res && res.plugin && ['builtin','ready'].indexOf(res.plugin.state) < 0) warnings.push(res.plugin.state === 'missing' || res.plugin.state === 'not_enabled' ? '请打开配置窗安装或启用通讯插件' : '插件已禁用或受到隔离策略限制，请在官方插件设置中调整');
+    return warnings.length ? '配置已保存。' + warnings.join('。') + '。' : '';
   }
 
   // ═══ 扫码流程 UI ═══
@@ -7632,7 +7664,7 @@ body[data-panel-look="glass"] #folder-dialog #picker-refresh{height:36px;min-hei
     if(body) body.innerHTML = '<div style="text-align:center;padding:20px 8px 10px">'+
       '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m7 12 3 3 7-7"/></svg>'+
       '<div style="font-weight:600;font-size:14px;margin-top:10px">'+escapeHtml(name)+(warnMsg ? ' 已保存，需处理' : ' 凭证已保存')+'</div>'+
-      '<div style="font-size:12px;color:'+(warnMsg?'var(--orange)':'var(--text3)')+';margin-top:6px">'+(warnMsg?escapeHtml(warnMsg):result && result.gateway_restarting === true ? '正在重启网关，可能短暂中断对话或消息；请核对服务状态。' : '请核对平台与网关状态，必要时手动重启。')+'</div>'+
+      '<div style="font-size:12px;color:'+(warnMsg?'var(--orange)':'var(--text3)')+';margin-top:6px">'+(warnMsg?escapeHtml(warnMsg):result && result.gateway_restarted === true ? '网关已重启，请核对平台连接状态。' : '请核对平台与网关状态，必要时手动重启。')+'</div>'+
       '<button class="btn" style="margin-top:18px;background:var(--accent);color:var(--text-inverse);border-color:var(--accent)" onclick="channelClose();channelsLoad()">完成</button></div>';
   }
 

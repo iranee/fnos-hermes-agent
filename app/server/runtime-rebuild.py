@@ -299,9 +299,10 @@ def rebuild(source, kind, env=None):
             pm_dependencies(uv, target, source, data, env, supplied.get('HERMES_PYPI_INDEX', PYPI_INDEX))
             # The entry the update page builds a kernel with; it runs inside the package manager's own runtime.
             pm_aliases(hermes, data)
-            execute([target, '-B', '-m', 'pm.cli', 'install'], env, source)
+            adapter = app/'server/pm-runtime.py'
+            execute([target, '-I', '-B', adapter, '--source', source, '--install'], env, source)
             pm_aliases(hermes, data)
-            execute([target, '-I', '-B', '-c', PM_VERIFY, source, data], env, data)
+            execute([target, '-I', '-B', adapter, '--source', source, '--probe', PM_VERIFY, source, data], env, source)
         elif kind == 'package':
             target = venv/'bin/python3'
             # Always reinstall the editable project to regenerate absolute metadata and console shebangs.

@@ -1,5 +1,5 @@
 import { lstatSync, statSync, readFileSync, readdirSync, realpathSync, symlinkSync, appendFileSync,
-  openSync, writeFileSync, fsyncSync, linkSync, unlinkSync, closeSync, fstatSync, fchmodSync,
+  openSync, readSync, writeFileSync, fsyncSync, linkSync, unlinkSync, closeSync, fstatSync, fchmodSync,
   mkdirSync, rmdirSync, renameSync } from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -424,14 +424,24 @@ export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, var
     if (process.platform === "linux" && (process.arch === "x64" || process.arch === "arm64")) {
       const libRoot = path.join(appDir, "lib"), libDir = path.join(libRoot, process.arch);
       if (optional(libRoot)) {
-        directory(libRoot);
-        if (optional(libDir)) {
+        try {
+          directory(libRoot);
           directory(libDir);
-          regular(path.join(libDir, "libatomic.so.1"));
-          // ld.so uses ':' (and ';'), and an empty element searches the current directory.
-          const inherited = (result.LD_LIBRARY_PATH || "").split(/[:;]/).filter(Boolean);
-          result.LD_LIBRARY_PATH = [libDir, ...inherited.filter(dir => dir !== libDir)].join(":");
+          const library = path.join(libDir, "libatomic.so.1");
+          regular(library);
+          const header = Buffer.alloc(64), fd = openSync(library, "r");
+          let bytes;
+          try { bytes = readSync(fd, header, 0, header.length, 0); } finally { closeSync(fd); }
+          if (bytes !== 64 || !header.subarray(0, 7).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1])) ||
+            header.readUInt16LE(16) !== 3 || header.readUInt16LE(18) !== (process.arch === "x64" ? 62 : 183)) {
+            throw new Error("ELF 文件头或架构错误");
+          }
+          if (/[:;]/.test(libDir)) throw new Error("库目录含有加载器分隔符");
+        } catch (error) {
+          throw new Error(`应用私有 libatomic.so.1 缺失或无效，请覆盖安装本应用恢复，不要安装系统库（${error.message}）`);
         }
+        const inherited = (result.LD_LIBRARY_PATH || "").split(/[:;]/).filter(Boolean);
+        result.LD_LIBRARY_PATH = [libDir, ...inherited.filter(dir => dir !== libDir)].join(":");
       }
     }
     for (const name of CLEAN_ENV) delete result[name];
@@ -465,18 +475,18 @@ export function createKernelRuntime({ appDir, dataDir, runtimeDir = dataDir, var
   function command(args, { helper, selected = resolve() } = {}) {
     if (!Array.isArray(args) || args.some(arg => typeof arg !== "string")) throw new Error("Invalid runtime arguments");
     if (!helper && args[0] === "gateway" && args[1] === "run") helper = "managed-web";
-    if (helper && !["webapp-control", "model-config", "source-check", "backup-kernel", "managed-web", "runtime-gc"].includes(helper)) throw new Error("Unknown runtime helper");
+    if (helper && !["webapp-control", "model-config", "channel-config", "source-check", "backup-kernel", "managed-web", "runtime-gc"].includes(helper)) throw new Error("Unknown runtime helper");
     let executable = selected.launcher;
     const helperArgs = helper === "managed-web" ? ["hermes_cli.main", ...args] : args;
     let argv = [...args];
-    if (selected.kind === "source" && helper) {
+    if (selected.kind === "source") {
       const link = path.join(selected.root, ADAPTER);
       if (!lstatSync(link).isSymbolicLink() || realpathSync(link) !== realpathSync(adapter)) throw new Error("Kernel helper adapter is missing or changed");
-      argv = ["--run-module", "fnos_app_runtime", helper, ...helperArgs];
+      argv = ["--run-module", "fnos_app_runtime", helper || "hermes", ...helperArgs];
     } else if (selected.kind === "package") {
       if (missing(selected)) throw Object.assign(new Error(KERNEL_MISSING), { code: "kernel-missing", status: 409 });
       executable = path.join(runtimeRoot, "venv", "bin", "python");
-      argv = helper ? [path.join(appDir, "server", `${helper}.py`), ...helperArgs] : ["-m", "hermes_cli.main", ...args];
+      argv = [adapter, helper || "hermes", ...helperArgs];
     }
     return { executable, args: argv, cwd: selected.kind === "source" ? selected.root : dataDir, env: environment(selected), selected };
   }

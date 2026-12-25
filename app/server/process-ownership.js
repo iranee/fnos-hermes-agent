@@ -22,8 +22,9 @@ export function createGatewayOwnership({ appDir, dataDir, runtimeDir = dataDir, 
   function commandMatches(argv) {
     // 仅规范化本实例 Python 的可选 -P -m，后续仍使用原有精确参数规则。
     if (python.has(argv[0]) && argv[1] === "-P" &&
-        ["-m", `${appDir}/server/managed-web.py`].includes(argv[2])) argv = [argv[0], ...argv.slice(2)];
+        ["-m", `${appDir}/server/managed-web.py`, `${appDir}/server/fnos-runtime.py`].includes(argv[2])) argv = [argv[0], ...argv.slice(2)];
     if (python.has(argv[0]) && argv[1] === `${appDir}/server/managed-web.py` && argv[2] === "hermes_cli.main") argv = [argv[0], "-m", ...argv.slice(2)];
+    if (python.has(argv[0]) && argv[1] === `${appDir}/server/fnos-runtime.py` && argv[2] === "managed-web" && argv[3] === "hermes_cli.main") argv = [argv[0], "-m", ...argv.slice(3)];
     let args;
     if (argv[0] === `${bin}/hermes`) args = argv.slice(1);
     else if (python.has(argv[0]) && argv[1] === `${bin}/hermes`) args = argv.slice(2);

@@ -166,11 +166,18 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       : /^3\.14\.[0-9]+$/.test(actual.python || "") && actual.platform === process.platform &&
         actual.machine === ({ x64: "x86_64", arm64: "aarch64" }[process.arch]);
   }
-  function sourceReady(selected) {
+  // The acceptance below takes several seconds and blocks this process, while the backup page
+  // asks for status every two seconds during a job. A pass is reused for the same source at the
+  // same commit and lock, since an update rewrites the source in place; restore and rebuild always ask again.
+  let accepted = null;
+  function sourceReady(selected, expected, fresh) {
     const launcher = path.join(selected.root, ".hermes", "bin", "hermes");
     if (selected.launcher !== launcher) return false;
     plainPath(selected.root, path.dirname(launcher));
     if (!info(launcher)?.isFile()) return false;
+    const key = [selected.root, expected.commit, expected.lock, expected.project].join("\n");
+    if (!fresh && accepted?.key === key && Date.now() - accepted.at < 600000) return true;
+    accepted = null;
     const environment = runtime.environment(selected);
     // Preserve the real private home for PM path resolution, but no ambient Python,
     // UV or Hermes runtime overrides. -I/-B avoids user imports and bytecode writes.
@@ -182,11 +189,16 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
     // does not have; the private interpreter left by a build or rebuild does.
     const python = process.platform === "win32" ? "python" : path.join(runtimeRoot, "venv", "bin", "python");
     if (path.isAbsolute(python)) plainPath(runtimeRoot, path.dirname(python));
-    const checked = spawnSync(python, ["-I", "-B", "-c", SOURCE_PROBE, selected.root, runtimeRoot],
-      { cwd: selected.root, env, encoding: "utf8", timeout: 30000, maxBuffer: 65536 });
+    // PM verifies node by running it with a minimal environment. fnOS has no system libatomic,
+    // so the probe goes through the same adapter as the build acceptance, which adds the private library.
+    const checked = spawnSync(python, ["-I", "-B", path.join(appDir, "server", "pm-runtime.py"),
+      "--source", selected.root, "--probe", SOURCE_PROBE, selected.root, runtimeRoot],
+      { cwd: selected.root, env, encoding: "utf8", timeout: 120000, maxBuffer: 65536 });
     if (checked.error || checked.status !== 0) return false;
     const actual = JSON.parse(checked.stdout);
-    return actual.schema === 1 && actual.root === physicalPath(selected.root);
+    if (actual.schema !== 1 || actual.root !== physicalPath(selected.root)) return false;
+    accepted = { key, at: Date.now() };
+    return true;
   }
   function receiptReady(sourcePath, expected) {
     if (!info(receiptFile)?.isFile()) return false;
@@ -197,7 +209,7 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       typeof launcher === "string" && (within(runtimeRoot, launcher) || within(sourcePath, launcher)) &&
       info(launcher)?.isFile() && hash(launcher) === receipt.launcherHash;
   }
-  function status() {
+  function status({ fresh = false } = {}) {
     let sourcePath = null, version = null;
     try {
       const selected = runtime.resolve({ sourceOnly: true });
@@ -207,7 +219,7 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
       try {
         // A recovery receipt is neither required nor sufficient for a selected source.
         // Only its current native PM records can accept it after a normal update.
-        runtimeReady = selected.kind === "source" ? sourceReady(selected) : installedReady(sourcePath, expected);
+        runtimeReady = selected.kind === "source" ? sourceReady(selected, expected, fresh) : installedReady(sourcePath, expected);
       } catch { /* Missing, stale or failed acceptance must never enable backup/import. */ }
       return { sourceReady: true, runtimeReady: Boolean(runtimeReady), sourcePath, version,
         reason: runtimeReady ? "" : "运行环境缺失或和当前源码对不上，需要重建" };
@@ -215,6 +227,7 @@ print(json.dumps({'python': platform.python_version(), 'platform': sys.platform,
   }
   async function rebuild({ log = () => {}, signal } = {}) {
     signal?.throwIfAborted();
+    accepted = null;
     const initial = runtime.captureSelection({ sourceOnly: true });
     const sourcePath = locate(initial.selected), before = identity(sourcePath);
     const isGit = Boolean(info(path.join(sourcePath, ".git"))?.isDirectory());

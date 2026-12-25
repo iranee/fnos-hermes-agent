@@ -349,7 +349,8 @@ export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, v
     return { commit, tree, branch };
   }
   async function probe(ctx, selected, phase) {
-    const answer = json(await ctx.exec(bootstrapPython, ["-I", "-B", "-c", PROBE, selected.root, phase], 300000,
+    const answer = json(await ctx.exec(bootstrapPython, ["-I", "-B", path.join(appDir, "server", "pm-runtime.py"),
+      "--source", selected.root, "--probe", PROBE, selected.root, phase], 300000,
       phase === "pm" ? "核验隔离运行环境、依赖与启动器" : "核验运行环境与终端、网页构建产物"), "PM acceptance response");
     if (answer.schema !== 1 || answer.phase !== phase || answer.root !== realpathSync(selected.root) ||
         typeof answer.python !== "string" || !path.isAbsolute(answer.python)) throw new Error("PM acceptance identity mismatch");
@@ -403,7 +404,7 @@ export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, v
     // This is deliberately the full launcher, including bootstrap/recovery and selected deps.
     const commandFor = (args, helper) => {
       const command = runtime.command(args, { helper, selected });
-      const expected = helper ? ["--run-module", "fnos_app_runtime", helper, ...args] : args;
+      const expected = ["--run-module", "fnos_app_runtime", helper || "hermes", ...args];
       if (command.executable !== selected.launcher || command.cwd !== selected.root ||
           JSON.stringify(command.args) !== JSON.stringify(expected)) throw new Error("Runtime did not select the full source launcher");
       return command;
@@ -595,7 +596,8 @@ export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, v
       ...(accelerated ? [] : ["--direct"])], undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
     ctx.log("源码版本与完整性核对通过，正在通过官方安装器安装隔离运行环境及依赖；下载和安装进度如下");
     ctx.log("本步骤硬上限为 6 小时，连续 30 分钟无标准输出或错误输出将停止；停止时不主动清理已有下载缓存，能否续传取决于具体下载工具");
-    await ctx.exec(bootstrapPython, ["-B", "-m", "pm.cli", "install"], undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
+    await ctx.exec(bootstrapPython, ["-I", "-B", path.join(appDir, "server", "pm-runtime.py"),
+      "--source", selected.root, "--install"], undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
     ctx.log("隔离运行环境安装步骤完成，正在核验依赖、启动器与源码一致性");
     const actual = source(selected);
     await probe(ctx, actual, "pm");
@@ -613,7 +615,8 @@ export function createKernelBootstrap({ appDir, dataDir, runtimeDir = dataDir, v
     await probe(ctx, actual, "pm");
     ctx.log("构建前检查通过，正在通过官方流程构建终端和网页界面，并同步配置与技能（可能执行数据迁移，需保持维护窗口）；官方进度如下");
     ctx.log("本步骤硬上限为 6 小时，连续 30 分钟无标准输出或错误输出将停止；停止时不主动清理已有下载缓存，能否续传取决于具体下载工具");
-    await ctx.exec(bootstrapPython, ["-I", "-B", path.join(actual.root, "hermes_cli", "source_completion.py"), "--source", actual.root],
+    await ctx.exec(bootstrapPython, ["-I", "-B", path.join(appDir, "server", "pm-runtime.py"),
+      "--source", actual.root, "--complete"],
       undefined, "", LONG_KERNEL_PROCESS_OPTIONS);
     ctx.log("终端、网页界面及配置与技能同步步骤完成，正在核对构建结果");
     await identity(ctx, actual, before.commit);

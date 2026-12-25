@@ -568,7 +568,7 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
     finally { try { held?.release(); } finally { maintenanceHeld?.release(); } }
   }
   async function execute(held, maintenanceHeld, initialSnapshot) {
-    let snapshot, hasSnapshot = false, pauseRecoveryFailed = false, resumed = false, workSucceeded = false, selected = job.initialSelection;
+    let snapshot, hasSnapshot = false, pauseRecoveryFailed = false, resumed = false, servicesPending = false, workSucceeded = false, selected = job.initialSelection;
     let caught = null, networkLogError = null, diagnosing = false, sampleReported = false;
     const routes = new Map();
     const signal = controller.signal;
@@ -580,6 +580,21 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
     const unchangedInitial = () => {
       unchanged(job.initialSelection);
       if (initialSnapshot) runtime.assertSelection(initialSnapshot);
+    };
+    const pauseServices = async () => {
+      phase("pausing"); aborted(); unchangedInitial();
+      try {
+        snapshot = await services.pause({ signal,
+          onWaiting: () => append("网关正在处理对话，等待空闲后继续更新，最多等待 3 分钟", "info") });
+        hasSnapshot = true;
+      }
+      catch (e) {
+        pauseRecoveryFailed = e?.recoveryRequired === true;
+        job.recoveryRequired ||= pauseRecoveryFailed;
+        if (e && Object.hasOwn(e, "snapshot")) { snapshot = e.snapshot; hasSnapshot = true; throw e; }
+        job.recoveryRequired = true; throw fail("pause-contract");
+      }
+      aborted(); unchangedInitial();
     };
     const onNetworkEvent = value => {
       const event = networkEvent(value);
@@ -606,6 +621,7 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
         save();
       } catch (error) { networkLogError = error; }
     };
+    const logFailure = (error, context) => append(`${context}：${redact.text(error?.message ?? String(error))} code=${checkFact(String(error?.code ?? "未提供"))} status=${checkFact(String(error?.status ?? "未提供"))}`, "error");
     const restore = async () => {
       if (!hasSnapshot || resumed || stopped || signal.aborted) return;
       resumed = true;
@@ -619,7 +635,16 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
         // resume(null) is a no-op, not proof that pause's own failed recovery
         // succeeded. Keep that explicit diagnostic even if resume resolves.
         job.servicesRestored = !pauseRecoveryFailed;
-      } catch { throw fail("resume-failed"); }
+      } catch (error) {
+        if (error?.code === "gateway-starting" && !pauseRecoveryFailed) {
+          // 内核验收和服务就绪是两件事，未确认的服务不能标成已恢复。
+          job.servicesRestored = null;
+          servicesPending = true;
+          return;
+        }
+        try { logFailure(error, "恢复服务失败原文"); } catch {}
+        throw Object.assign(fail("resume-failed"), { cause: error });
+      }
     };
     try {
       aborted(); job.state = "running"; job.startedAt = now(); phase("network");
@@ -776,15 +801,7 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
             job.check = { ok: true, updateAvailable: true, held: facts.held, aheadOfRelease: facts.aheadOfRelease };
             append(`官方安全复检及目标校验通过；继续原有更新与验收流程；${notStarted}`);
           }
-          phase("pausing"); aborted(); unchangedInitial();
-          try { snapshot = await services.pause(); hasSnapshot = true; }
-          catch (e) {
-            pauseRecoveryFailed = e?.recoveryRequired === true;
-            job.recoveryRequired ||= pauseRecoveryFailed;
-            if (e && Object.hasOwn(e, "snapshot")) { snapshot = e.snapshot; hasSnapshot = true; throw e; }
-            job.recoveryRequired = true; throw fail("pause-contract");
-          }
-          aborted(); unchangedInitial();
+          await pauseServices();
           if (job.action === "initialize") {
             phase("preparing");
             selected = selection(await bootstrap.prepare({ env: environment(selected), signal, prepareEnvironment: metadata?.prepareEnvironment, log: append }));
@@ -804,7 +821,7 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
             const before = receiptFiles(dataDir), correlation = newId();
             const command = runtime.command(["update", "--yes", "--no-gateway-restart"], { selected });
             if (command.executable !== selected.launcher || command.cwd !== selected.root ||
-                JSON.stringify(command.args) !== JSON.stringify(["update", "--yes", "--no-gateway-restart"])) throw fail("selection-changed");
+                JSON.stringify(command.args) !== JSON.stringify(["--run-module", "fnos_app_runtime", "hermes", "update", "--yes", "--no-gateway-restart"])) throw fail("selection-changed");
             const env = { ...command.env, ...environment(selected), HERMES_UPDATE_CORRELATION_ID: correlation };
             redact.add(env); aborted(); unchanged(selected);
             job.sourceMayHaveChanged = true; job.executionStartedAt = now(); save();
@@ -839,20 +856,27 @@ export function createKernelUpdateJob({ dataDir, runtimeDir = dataDir, varDir, r
       aborted();
       if (networkLogError) throw networkLogError;
       if (caught) throw caught;
-      if (!workSucceeded || !job.servicesRestored) throw fail("acceptance-failed");
+      if (!workSucceeded || (!job.servicesRestored && !servicesPending)) throw fail("acceptance-failed");
       unchanged(selected);
-    } catch (e) { caught = e; }
+    } catch (e) { caught ||= e; }
     finally {
       clearInterval(progressTimer);
       // Also handles a proxy failure before/after its callback and partial pause.
-      try { await restore(); } catch (e) { caught = e; }
+      try { await restore(); } catch (e) { caught ||= e; }
       if (stopped || signal.aborted) caught = fail("job-interrupted");
       job.state = caught ? (stopped || signal.aborted ? "interrupted" : "failed") : "succeeded";
       job.finishedAt = now(); job.error = caught ? safeError(caught) : null;
       job.recoveryRequired ||= Boolean(caught && (job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored)));
       if (servicesOnly(job)) job.recoveryRequired = false;
-      const completed = job.action === "initialize" ? "更新环境已构建完成，新内核已启用；服务状态已恢复" : "内核更新完成，校验通过；服务状态已恢复";
-      try { append(job.error?.message || completed, caught ? "error" : "info"); progress.finish(job.state); save(); }
+      const starting = "网关已启动，暂未通过就绪检查，可稍后在面板查看状态";
+      const completed = (job.action === "initialize" ? "更新环境已构建完成，新内核已启用" : "内核更新完成，校验通过") +
+        (servicesPending ? `。${starting}` : "。服务状态已恢复");
+      try {
+        if (caught) logFailure(caught, "内核任务失败原文");
+        if (caught?.recoveryError) logFailure(caught.recoveryError, "恢复服务失败原文");
+        if (caught && servicesPending) append(starting, "warn");
+        append(job.error?.message || completed, caught ? "error" : servicesPending ? "warn" : "info"); progress.finish(job.state); save();
+      }
       catch {
         storageError = safeError(fail("storage-unsafe")); job.state = stopped ? "interrupted" : "failed"; job.error = storageError;
         job.recoveryRequired ||= Boolean(job.published || job.sourceMayHaveChanged || (hasSnapshot && !job.servicesRestored));

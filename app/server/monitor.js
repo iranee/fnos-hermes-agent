@@ -24,7 +24,7 @@ import { createKernelNativeApi } from "./kernel-native-api.js";
 import { createKernelControlSocket } from "./kernel-control-socket.js";
 import { createNetworkProxy } from "./network-proxy.js";
 import { createNetworkControl } from "./network-control.js";
-import { initChannels, handleGetChannels, handleSaveChannel, handleToggleChannel, handleWeixinQr, handleWeixinQrStatus, handleWeixinSave, handleTelegramQr, handleTelegramQrStatus, handleTelegramQrApply, handleWhatsAppQr, handleWhatsAppQrStatus, handleWhatsAppQrApply, handleQqbotQr, handleQqbotQrStatus, handleQqbotQrApply, handleWecomQr, handleWecomQrStatus, handleWecomQrApply } from "./channels.js";
+import { initChannels, finishChannelSave, handleGetChannels, handleSaveChannel, handleToggleChannel, handleWeixinQr, handleWeixinQrStatus, handleWeixinSave, handleTelegramQr, handleTelegramQrStatus, handleTelegramQrApply, handleWhatsAppQr, handleWhatsAppQrStatus, handleWhatsAppQrApply, handleQqbotQr, handleQqbotQrStatus, handleQqbotQrApply, handleWecomQr, handleWecomQrStatus, handleWecomQrApply } from "./channels.js";
 import { initPrimaryConfig, readModelConfiguration, patchModelConfiguration,
   resolveModelTestProvider, fetchGatewayModels, probeApiFormat } from "./primary-config.js";
 import { createWebappProxy } from "./webapp-proxy.js";
@@ -760,11 +760,15 @@ async function spawnHermes() {
 
 // 共享进行中的重启 Promise（包括其 rejection），而不是吞掉失败。
 let channelRestartInFlight = null;
-initChannels({ dataDir: DATA_DIR, log, networkProxy, restartGateway: reason => {
-  if (shuttingDown) return Promise.resolve();
+initChannels({ dataDir: DATA_DIR, runtime: kernelRuntime, log, networkProxy, restartGateway: reason => {
+  if (shuttingDown) return Promise.resolve({ restarted: false });
   if (!channelRestartInFlight) {
     log(`[channels] 重启网关: ${reason}`);
-    channelRestartInFlight = manageServices(() => gatewayDesired ? restartGateway() : undefined)
+    channelRestartInFlight = manageServices(async () => {
+      if (!gatewayDesired) return { restarted: false };
+      await restartGateway();
+      return { restarted: true };
+    })
       .finally(() => { channelRestartInFlight = null; });
   }
   return channelRestartInFlight;
@@ -1546,7 +1550,8 @@ async function handleFetch(req) {
 
   // ─── 频道 bot 配置路由 ─────────────────────────────────────────────────
   if (path === "/api/channels" && req.method === "GET") {
-    return new Response(JSON.stringify(handleGetChannels()), { headers: jsonHeaders() });
+    try { return new Response(JSON.stringify(handleGetChannels()), { headers: jsonHeaders() }); }
+    catch { return Response.json({ ok: false, error: "读取官方通讯配置失败，请检查应用运行环境与日志" }, { status: 500, headers: jsonHeaders() }); }
   }
   const chToggleMatch = path.match(/^\/api\/channels\/([^/]+)\/toggle$/);
   if (chToggleMatch && req.method === "POST") {
@@ -1561,6 +1566,7 @@ async function handleFetch(req) {
     try {
       const body = await req.json();
       const r = handleWeixinSave(body);
+      r.body = await finishChannelSave("weixin", r.body, { installPlugin: body.install_plugin === true });
       return new Response(JSON.stringify(r.body), { status: r.status, headers: jsonHeaders() });
     } catch (e) { return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() }); }
   }
@@ -1568,7 +1574,8 @@ async function handleFetch(req) {
   if (chMatch && req.method === "POST") {
     try {
       const body = await req.json();
-      const res = handleSaveChannel(decodeURIComponent(chMatch[1]), body);
+      const id = decodeURIComponent(chMatch[1]);
+      const res = await finishChannelSave(id, handleSaveChannel(id, body), { installPlugin: body.install_plugin === true });
       return new Response(JSON.stringify(res), { status: res.ok ? 200 : 400, headers: jsonHeaders() });
     } catch (e) { return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() }); }
   }
@@ -1597,6 +1604,7 @@ async function handleFetch(req) {
     try {
       const body = await req.json();
       const r = handleTelegramQrApply(body);
+      r.body = await finishChannelSave("telegram", r.body);
       return new Response(JSON.stringify(r.body), { status: r.status, headers: jsonHeaders() });
     } catch (e) { return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() }); }
   }
@@ -1613,7 +1621,8 @@ async function handleFetch(req) {
   if (path === "/api/channels/whatsapp/qr/apply" && req.method === "POST") {
     try {
       const body = await req.json();
-      const r = handleWhatsAppQrApply(body);
+      const r = await handleWhatsAppQrApply(body);
+      r.body = await finishChannelSave("whatsapp", r.body);
       return new Response(JSON.stringify(r.body), { status: r.status, headers: jsonHeaders() });
     } catch (e) { return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() }); }
   }
@@ -1630,6 +1639,7 @@ async function handleFetch(req) {
     try {
       const body = await req.json();
       const r = handleQqbotQrApply(body);
+      r.body = await finishChannelSave("qqbot", r.body, { installPlugin: body.install_plugin === true });
       return new Response(JSON.stringify(r.body), { status: r.status, headers: jsonHeaders() });
     } catch (e) { return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() }); }
   }
@@ -1646,6 +1656,7 @@ async function handleFetch(req) {
     try {
       const body = await req.json();
       const r = handleWecomQrApply(body);
+      r.body = await finishChannelSave("wecom", r.body, { installPlugin: body.install_plugin === true });
       return new Response(JSON.stringify(r.body), { status: r.status, headers: jsonHeaders() });
     } catch (e) { return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() }); }
   }

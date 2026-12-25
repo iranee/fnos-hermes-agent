@@ -688,14 +688,14 @@ html[data-hermes-desktop-host="browser"] [data-fnos-uninstall-nav] {
 
 /* ---- 修补 12：智能体「屏幕」页的「安装到主机」（上游 main 2026-12 plugins/hermes-bots/screen-install.tsx）----
    这个按钮让网关在主机上用 sudo 跑系统包管理器装 TigerVNC + Xfce，会改动飞牛系统自带的软件包。
-   卡片没有稳定标记，按结构定位：安装命令 <code> 后紧跟的按钮（主机没有包管理器时两者都不渲染，不受影响）。
-   只留标题，命令、按钮、日志和「在主机上运行」提示都收起，换成一句说明。两套外观通用。 */
+   有安装命令时按 code 和按钮定位，没有包管理器时由 patch.js 标记同一张缺包卡片。
+   只留标题，命令、按钮、日志和安装提示都收起，换成一句说明。两套外观通用。 */
 html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
-  > .max-w-lg:has(> code.select-text.break-all + button) > :not(:first-child) {
+  > .max-w-lg:is(:has(> code.select-text.break-all + button), [data-fnos-screen-install]) > :not(:first-child) {
   display: none !important;
 }
 html[data-hermes-desktop-host="browser"] .min-h-48.place-items-center
-  > .max-w-lg:has(> code.select-text.break-all + button)::after {
+  > .max-w-lg:is(:has(> code.select-text.break-all + button), [data-fnos-screen-install])::after {
   content: "这项安装会改动飞牛系统的软件包，本应用不提供。";
   font-size: 0.75rem;
   line-height: 1.5;
@@ -1018,25 +1018,6 @@ html[data-hermes-desktop-host="browser"] [data-slot="layout-tree"] div.absolute.
     font-size: 14px;
   }
 
-  /* 智能体页、例行任务页：上游把「显示侧边栏」按钮悬浮在左上角（overlay-nav-toggle，44px 见方），
-     正好盖在页面大标题的第一个字上，按钮几乎看不见。标题让出按钮的宽度，按钮下移到和标题同一条中线。
-     连接、资源库、插件页的按钮在标签行里（page-nav-toggle），不命中。
-     设置各页标题上方另有一行「设置 /」返回链接，按钮落在那一行，标题不用让位。 */
-  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-header:not(.portal-page-breadcrumb ~ .portal-page-header) > .portal-page-header-title > h1 {
-    padding-inline-start: 44px;
-  }
-  /* 智能体详情页顶部是「智能体 /」返回链接，同样被这个按钮盖住、点不到，整条右移到按钮之后。 */
-  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-nav-toggle"]) .portal-page-breadcrumb {
-    margin-inline-start: 32px;
-  }
-  /* 上游 1.0.3 起，设置各页左上角在这个按钮右边并排一个返回箭头（overlay-back，同样大小，间隔 6px），
-     「设置 /」返回链接再让出一个按钮加间隔的宽度。 */
-  html[data-hermes-desktop-host="browser"][data-shell="portal"] :has(> div > [data-slot="overlay-back"]) .portal-page-breadcrumb {
-    margin-inline-start: calc(38px + var(--portal-row-chrome, 44px));
-  }
-  html[data-hermes-desktop-host="browser"][data-shell="portal"] div:has(> [data-slot="overlay-nav-toggle"]) {
-    top: calc(var(--portal-space-tight, 8px) + 8px);
-  }
   /* 设置菜单里「系统」展开的状态面板固定宽 21.5rem，贴着左侧图标栏弹出，手机上右边超出屏幕。
      弹出层算可用宽度时没扣掉上游另加的左外边距（--portal-rail-popover-offset），这里一并扣掉，
      做法和上游给通知弹层用的一致。 */

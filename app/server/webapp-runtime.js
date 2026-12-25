@@ -7,6 +7,11 @@ export class WebappError extends Error {
   constructor(message, status = 503) { super(message); this.status = status; }
 }
 
+export function isGatewayBusy(error) {
+  return error?.status === 409 && (error.code === "gateway-busy" || ["Gateway has active tasks",
+    "Gateway has active tasks; wait for them to finish before changing WebApp settings"].includes(error.message));
+}
+
 export function createPythonControl({ python, home, env, runtime, log = () => {} }) {
   const helper = fileURLToPath(new URL("./webapp-control.py", import.meta.url));
   function run(args, payload, timeout, parse) {

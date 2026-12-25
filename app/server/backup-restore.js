@@ -151,7 +151,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     } catch (e) { persistenceFault = e.code || "state-unreadable"; }
   }
   function storageStatus() { try { return { ...storage.status() }; } catch { return { available: false, reason: "storage-status-failed" }; } }
-  function runtimeStatus() { try { return { ...recovery.status() }; } catch { return { sourceReady: false, runtimeReady: false, sourcePath: null, version: null, reason: "recovery-status-failed" }; } }
+  function runtimeStatus(fresh = false) { try { return { ...recovery.status({ fresh }) }; } catch { return { sourceReady: false, runtimeReady: false, sourcePath: null, version: null, reason: "recovery-status-failed" }; } }
   function maintenanceStatus() {
     refresh();
     const probe = lock.probe();
@@ -191,7 +191,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     }
     return saved;
   }
-  function status() { return { ...maintenanceStatus(), runtime: runtimeStatus(),
+  function status(fresh = false) { return { ...maintenanceStatus(), runtime: runtimeStatus(fresh),
     verifiedBackup: verifiedBackupStatus() }; }
   function checkSignal(ctx) {
     if (stopped || stopping() || ctx.controller.signal.aborted) throw fail("interrupted", "操作已中断，服务不会自动启动");
@@ -239,7 +239,16 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     const helper = path.join(HERE, "backup-kernel.py");
     // Preserve the existing runtime's chosen executable, cwd, environment and
     // official launcher bootstrap. The wrapper only defers service restart.
-    if (c.args[0] === "-m" && c.args[1] === "hermes_cli.main") c.args = [helper, ...args];
+    const sourceEntry = ["--run-module", "fnos_app_runtime", "hermes", ...args];
+    const adapter = path.join(c.env?.APP_DIR || path.dirname(HERE), "server", "fnos-runtime.py");
+    const packageEntry = [adapter, "hermes", ...args];
+    if ([sourceEntry, packageEntry].some(entry => JSON.stringify(c.args) === JSON.stringify(entry))) {
+      try { c = runtime.command(args, { helper: "backup-kernel", selected: c.selected }); }
+      catch { throw fail("kernel-command-unsupported", "当前内核缺少应用适配入口，请先重建运行环境"); }
+      const expected = c.selected?.kind === "source" ? ["--run-module", "fnos_app_runtime", "backup-kernel", ...args] :
+        [adapter, "backup-kernel", ...args];
+      if (JSON.stringify(c.args) !== JSON.stringify(expected)) throw fail("kernel-command-unsupported", "无法安全适配当前官方内核命令，请先重建匹配源码");
+    } else if (c.args[0] === "-m" && c.args[1] === "hermes_cli.main") c.args = [helper, ...args];
     else if (JSON.stringify(c.args) === JSON.stringify(args)) {
       // The source launcher starts Python isolated (-I) and drops PYTHONPATH, so the
       // adapter linked into the checkout is the only way it can reach this helper.
@@ -550,7 +559,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     stage(ctx, "rebuilding");
     await recovery.rebuild({ log: line => { job.output = [...job.output.split("\n"), redact(line)].slice(-200).join("\n"); }, signal: ctx.controller.signal });
     checkSignal(ctx);
-    const r = runtimeStatus();
+    const r = runtimeStatus(true);
     if (!r.sourceReady || !r.runtimeReady) throw fail("rebuild-incomplete", "重建结束但源码/运行环境仍不可用");
     if (job.dataMayBePartial) throw fail("data-recovery-required", "源码重建完成，但先前部分数据恢复仍需重试恢复或明确确认；未自动导入或启动服务");
     await resume(ctx);
@@ -620,7 +629,7 @@ export function createBackupRestore({ runtime, maintenance, dataDir, storage, re
     if (kind === "rebuild") await requireVerifiedBackup();
     if (kind === "restore") basename(params.name);
     if (stopped || stopping()) throw fail("shutting-down", "服务正在关闭", 503);
-    const before = kind === "backup" ? maintenanceStatus() : status();
+    const before = kind === "backup" ? maintenanceStatus() : status(kind === "restore");
     if (storageFault || !before.storage.available) throw fail("storage-unavailable", "共享存储不可用", 503);
     if (before.busy) throw fail("operation-busy", "已有操作或未确认结束的写入进程");
     if (persistenceFault) throw fail("state-unavailable", "持久状态不可安全写入，保留停服门禁");

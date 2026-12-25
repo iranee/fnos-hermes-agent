@@ -980,7 +980,21 @@
   /* ---- 修补 12：智能体「屏幕」页的「安装到主机」（上游 main 2026-12 screen-install.tsx）----
      按钮会让网关在主机上用 sudo 装系统软件包。patch.css 已把它收起，这里再拦程序性点击和键盘触发。
      按结构定位（安装命令 <code> 后紧跟的按钮），不按显示文字匹配。 */
-  const SCREEN_INSTALL_BUTTON = '.min-h-48.place-items-center > .max-w-lg > code.select-text.break-all + button';
+  const SCREEN_INSTALL_CARD = '.min-h-48.place-items-center > .max-w-lg';
+  const SCREEN_INSTALL_BUTTON = SCREEN_INSTALL_CARD + ' > code.select-text.break-all + button';
+  function syncScreenInstallCards() {
+    for (const card of document.querySelectorAll(SCREEN_INSTALL_CARD)) {
+      const body = card.children[1];
+      const missing = browserHost() && body?.matches('div.text-xs.text-muted-foreground') &&
+        /\bTigerVNC\b/i.test(body.textContent) && /\bXfce\b/i.test(body.textContent);
+      card.toggleAttribute('data-fnos-screen-install', Boolean(missing));
+    }
+  }
+  new MutationObserver(syncScreenInstallCards).observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ['class', 'data-hermes-desktop-host'],
+  });
+  syncScreenInstallCards();
   function blockScreenInstall(event) {
     if (!browserHost()) return;
     const target = event.target instanceof Element ? event.target : null;

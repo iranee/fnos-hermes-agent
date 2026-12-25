@@ -1,5 +1,5 @@
 appname               = hermes-agent
-version               = 1.0.8
+version               = 1.1.0
 os_min_version        = 1.2.0401
 install_dep_apps      = nodejs_v26
 display_name          = "Hermes Agent"
@@ -13,5 +13,5 @@ distributor_url       = https://github.com/iranee/fnos-hermes-agent
 desktop_uidir         = ui
 desktop_applaunchname = hermes-agent.Application
 micro_app             = true
-changelog             = "<b>应用版本：1.0.8</b><br><b>WebApp：v1.0.8</b><br><br><b>新增</b><li>内核更新到官方 v1.0.8。</li><li>已配置的模型服务打开编辑窗时自动获取在线模型列表，同一配置不重复请求。</li><br><b>修复</b><li>修复文件数量或体积较大时备份失败的问题。</li><li>备份跳过各层目录中的运行依赖，减少备份体积。</li><li>备份明细写入失败时，已保存的备份仍可使用。</li>"
+changelog             = "<b>应用版本：1.1.0</b><br><b>WebApp：v1.1.0</b><br><br><b>新增</b><li>内核更新到官方 v1.1.0。</li><li>已配置的模型服务打开编辑窗时自动获取在线模型列表，同一配置不重复请求。</li><br><b>修复</b><li>修复文件数量或体积较大时备份失败的问题。</li><li>备份跳过各层目录中的运行依赖，减少备份体积。</li><li>备份明细写入失败时，已保存的备份仍可使用。</li>"
 checksum              = 

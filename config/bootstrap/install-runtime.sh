@@ -43,6 +43,19 @@ _hermes_runtime_python() {
     "${RUNTIME_PYTHON}" -I -B -S "$APP_DIR/config/bootstrap/package-kernel.py" "$@"
 }
 
+_hermes_private_libraries() {
+    [[ -e "$APP_DIR/lib" || -L "$APP_DIR/lib" ]] || return 0
+    local arch="" lib
+    case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; esac
+    lib="$APP_DIR/lib/$arch"
+    if [[ -z "$arch" || ! -d "$APP_DIR/lib" || -L "$APP_DIR/lib" || ! -d "$lib" || -L "$lib" ||
+          ! -f "$lib/libatomic.so.1" || -L "$lib/libatomic.so.1" ]]; then
+        printf '%s\n' '应用私有 libatomic.so.1 缺失或路径无效，请覆盖安装本应用恢复，不要安装系统库' >&2
+        return 1
+    fi
+    export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+}
+
 
 _runtime_no_links() {
     local path="$1"
@@ -428,6 +441,24 @@ _node_usable() {
     "$root/bin/node" "$root/lib/node_modules/npm/bin/npm-cli.js" --version >/dev/null 2>&1
 }
 
+# 只从 fnOS 的稳定 target 发现 Node 应用，不依赖版本目录或存储卷路径。
+FNOS_NODE_APPS=/var/apps
+
+# 输出“版本<TAB>目录”的 NUL 分隔列表，按版本降序、同版本按路径排序。日志走 stderr。
+_fnos_node_candidates() {
+    local cand app version
+    for cand in "$FNOS_NODE_APPS"/nodejs*/target; do
+        [[ -d "$cand" ]] || continue
+        app="${cand%/target}"
+        [[ "${app##*/}" =~ ^nodejs(_v[0-9]+)?$ ]] || continue
+        if _node_usable "$cand" && version=$("$cand/bin/node" --version 2>/dev/null); then
+            printf '%s\t%s\0' "$version" "$cand"
+        else
+            log_msg "[node] Runtime missing, unusable, incomplete, or older than 26: $cand" >&2
+        fi
+    done | LC_ALL=C sort -z -t $'\t' -k1,1Vr -k2
+}
+
 ensure_node() (
     set -e
     local physical_var
@@ -435,14 +466,21 @@ ensure_node() (
     [[ "$DATA_DIR" == "$TRIM_PKGVAR/runtime" || "$DATA_DIR" == "$physical_var/runtime" ]] || exit 1
     DATA_DIR="$physical_var/runtime"
     _runtime_no_links "$DATA_DIR" && [[ ! -e "$DATA_DIR" || -d "$DATA_DIR" ]] || exit 1
-    local NODE_ROOT="$DATA_DIR/node" WORK="" BACKUP="" cand NODE_SRC=""
-    case "$(uname -m)" in x86_64) PRIVATE_LIB_ARCH=x64 ;; aarch64|arm64) PRIVATE_LIB_ARCH=arm64 ;; *) PRIVATE_LIB_ARCH="" ;; esac
-    if [[ -n "${APP_DIR:-}" && -n "$PRIVATE_LIB_ARCH" && -f "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" && ! -L "$APP_DIR/lib/$PRIVATE_LIB_ARCH/libatomic.so.1" ]]; then
-        export LD_LIBRARY_PATH="$APP_DIR/lib/$PRIVATE_LIB_ARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    fi
+    local NODE_ROOT="$DATA_DIR/node" WORK="" BACKUP="" cand NODE_SRC="" CURRENT="" BEST=""
+    local -a CANDIDATES=()
+    _hermes_private_libraries || exit 1
     if _runtime_no_links "$NODE_ROOT/bin/node" && _runtime_no_links "$NODE_ROOT/lib/node_modules/npm/bin/npm-cli.js" && _node_usable "$NODE_ROOT"; then
-        log_msg "[node] Verified persistent runtime: $("$NODE_ROOT/bin/node" --version)"
-        exit 0
+        CURRENT=$("$NODE_ROOT/bin/node" --version 2>/dev/null) || CURRENT=""
+    fi
+    # fnOS 升级 Node 应用后跟随它重新复制；fnOS 侧没有可用的 Node 时继续用已有副本。
+    mapfile -d '' -t CANDIDATES < <(_fnos_node_candidates)
+    BEST="${CANDIDATES[0]%%$'\t'*}"
+    if [[ -n "$CURRENT" ]]; then
+        if [[ -z "$BEST" || "$BEST" == "$CURRENT" ]]; then
+            log_msg "[node] Verified persistent runtime: $CURRENT"
+            exit 0
+        fi
+        log_msg "[node] fnOS Node changed to $BEST (persistent copy $CURRENT), refreshing"
     fi
     case "$(uname -m)" in
         x86_64|aarch64|arm64) ;;
@@ -450,7 +488,14 @@ ensure_node() (
     esac
     mkdir -p -- "$DATA_DIR" || exit 1
     local NODE_LOCK="$DATA_DIR/.hermes-node-install.lock"
-    mkdir -- "$NODE_LOCK" || { log_msg '[node] ERROR: another node install is active (or left a lock)'; exit 1; }
+    if ! mkdir -- "$NODE_LOCK"; then
+        if [[ -n "$CURRENT" ]]; then
+            log_msg "[node] Another node install is active (or left a lock); keeping persistent runtime $CURRENT"
+            exit 0
+        fi
+        log_msg '[node] ERROR: another node install is active (or left a lock)'
+        exit 1
+    fi
     _node_cleanup() {
         local status=$?
         trap - EXIT
@@ -462,24 +507,8 @@ ensure_node() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
     WORK=$(mktemp -d "$DATA_DIR/.hermes-node-XXXXXXXX") || exit 1
-    # 只从 fnOS 的稳定 target 发现 Node 应用，不依赖版本目录或存储卷路径。
-    # 按实际可用版本降序、同版本按路径排序。不改动其他应用或全局运行时。
-    local FNOS_APPS=/var/apps
-    local app version
-    : > "$WORK/candidates" || exit 1
-    for cand in "$FNOS_APPS"/nodejs*/target; do
-        [[ -d "$cand" ]] || continue
-        app="${cand%/target}"
-        [[ "${app##*/}" =~ ^nodejs(_v[0-9]+)?$ ]] || continue
-        log_msg "[node] Checking fnOS runtime: $cand (bin/node and lib/node_modules/npm/bin/npm-cli.js)"
-        if _node_usable "$cand" && version=$("$cand/bin/node" --version 2>/dev/null); then
-            printf '%s\t%s\0' "$version" "$cand" >> "$WORK/candidates" || exit 1
-        else
-            log_msg "[node] Runtime missing, unusable, incomplete, or older than 26: $cand"
-        fi
-    done
-    LC_ALL=C sort -z -t $'\t' -k1,1Vr -k2 "$WORK/candidates" > "$WORK/sorted" || exit 1
-    while IFS= read -r -d '' cand; do
+    # 只复制，不改动其他应用或全局运行时。
+    for cand in "${CANDIDATES[@]}"; do
         cand="${cand#*$'\t'}"
         log_msg "[node] Copying verified fnOS Node/npm from $cand"
         mkdir -- "$WORK/node" || exit 1
@@ -490,8 +519,12 @@ ensure_node() (
         fi
         log_msg "[node] Copy or copied runtime validation failed: $cand"
         rm -rf -- "$WORK/node"
-    done < "$WORK/sorted"
+    done
     if [[ -z "$NODE_SRC" ]]; then
+        if [[ -n "$CURRENT" ]]; then
+            log_msg "[node] Refresh failed; keeping persistent runtime $CURRENT"
+            exit 0
+        fi
         log_msg '[node] ERROR: 未找到可用的 fnOS Node.js 26 或更新版本，请在应用中心安装或修复；未下载 Node，原运行时保留'
         exit 1
     fi
@@ -511,13 +544,9 @@ ensure_node() (
 
 
 package_kernel_action() (
-    local physical_var arch lib
+    local physical_var
     physical_var=$(cd -P -- "$TRIM_PKGVAR" && pwd -P) || exit 1
-    case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; esac
-    lib="$APP_DIR/lib/$arch"
-    if [[ -f "$lib/libatomic.so.1" && ! -L "$lib/libatomic.so.1" ]]; then
-        export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    fi
+    _hermes_private_libraries || exit 1
     "$physical_var/runtime/node/bin/node" --input-type=module - "$APP_DIR" "$physical_var" "$HERMES_VERSION" <<'JS'
 import { pathToFileURL } from 'node:url';
 const [appDir, varDir, version] = process.argv.slice(2);

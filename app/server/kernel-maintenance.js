@@ -1,9 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { WebappError } from "./webapp-runtime.js";
+import { WebappError, isGatewayBusy } from "./webapp-runtime.js";
 
 export function createKernelMaintenance({ drain, inspectGateway, control,
   stopGateway, startGateway, gatewayHealthy, webappHealthy,
-  stopping = () => false, kernelMissing = () => false, waitMs = 60000, pollMs = 600 }) {
+  stopping = () => false, kernelMissing = () => false, waitMs = 180000, pollMs = 600,
+  idleWaitMs = 180000, idlePollMs = 2000 }) {
   let active = false;
   function inspect() {
     const state = inspectGateway();
@@ -24,7 +25,10 @@ export function createKernelMaintenance({ drain, inspectGateway, control,
       if (await gatewayHealthy() && (!snapshot.webappEnabled || await webappHealthy())) return;
       await sleep(pollMs, undefined, { signal });
     }
-    throw new WebappError("Gateway did not become healthy after kernel maintenance");
+    signal?.throwIfAborted();
+    if (stopping()) return;
+    if (!inspect()) throw new WebappError("Gateway exited while restoring services");
+    throw Object.assign(new WebappError("Gateway did not become healthy after kernel maintenance"), { code: "gateway-starting" });
   }
   async function resume(snapshot, options = {}) {
     try {
@@ -35,12 +39,14 @@ export function createKernelMaintenance({ drain, inspectGateway, control,
       await restore(snapshot, options);
     } finally { active = false; }
   }
-  async function pause() {
+  async function pause({ signal, onWaiting = () => {} } = {}) {
     if (active || stopping()) throw Object.assign(new WebappError("Kernel maintenance is already active or shutting down", 409), { snapshot: null });
     active = true;
     let snapshot = null, mayHaveStopped = false;
     try {
+      signal?.throwIfAborted();
       await drain();
+      signal?.throwIfAborted();
       if (stopping()) throw new WebappError("Monitor is shutting down");
       const gateway = inspect();
       // The settings helper imports the kernel itself, so it cannot run without one.
@@ -51,24 +57,34 @@ export function createKernelMaintenance({ drain, inspectGateway, control,
       if (typeof config.enabled !== "boolean" || config.error) throw new WebappError(config.error || "Cannot read WebApp enablement");
       snapshot = { gateway, webappEnabled: config.enabled };
       if (gateway) {
-        try { await control("idle"); }
-        catch (error) {
-          // Only the idle endpoint's known 409 active-task rejection proves
-          // business-level busy protection. No service has been stopped yet.
-          if (error?.status === 409 && ["Gateway has active tasks",
-            "Gateway has active tasks; wait for them to finish before changing WebApp settings"].includes(error.message)) {
-            throw Object.assign(new WebappError("Gateway has active tasks", 409), { code: "gateway-busy" });
+        const deadline = Date.now() + idleWaitMs;
+        let waiting = false;
+        while (true) {
+          signal?.throwIfAborted();
+          if (stopping()) throw new WebappError("Monitor is shutting down");
+          if (waiting) inspect();
+          try {
+            await control("idle");
+            signal?.throwIfAborted();
+            mayHaveStopped = true;
+            await stopGateway();
+            break;
+          } catch (error) {
+            if (!isGatewayBusy(error)) throw error;
+            mayHaveStopped = false;
+            error.code = "gateway-busy";
+            if (Date.now() >= deadline) throw error;
+            if (!waiting) { onWaiting(); waiting = true; }
+            await sleep(Math.min(idlePollMs, Math.max(0, deadline - Date.now())), undefined, { signal });
           }
-          throw error;
         }
       }
-      if (gateway) { mayHaveStopped = true; await stopGateway(); }
       if (inspect()) throw new WebappError("Services are still running after maintenance stop", 409);
       return snapshot;
     } catch (error) {
       try { if (snapshot && mayHaveStopped) await restore(snapshot); }
       catch (restoration) {
-        error = new WebappError(`${error.message}; service recovery failed: ${restoration.message}`);
+        error.recoveryError = restoration;
         error.recoveryRequired = true;
       }
       active = false;
